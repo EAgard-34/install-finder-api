@@ -113,8 +113,15 @@ export class SyncService {
       case "installer": {
         const parsed = installerInput.safeParse(raw);
         if (!parsed.success) return rejected(change.id, parsed.error);
-        const { id, updatedAt, businessVerifiedAt, ...rest } = parsed.data;
-        const data = { ...rest, businessVerifiedAt: businessVerifiedAt ? new Date(businessVerifiedAt) : null };
+        const { id, updatedAt, businessVerifiedAt, researchedAt, siSignedAt, ...rest } = parsed.data;
+        // Left out (older app) = leave as it is; null = clear it
+        const keepOrDate = (v?: string | null) => (v === undefined ? undefined : v ? new Date(v) : null);
+        const data = {
+          ...rest,
+          businessVerifiedAt: businessVerifiedAt ? new Date(businessVerifiedAt) : null,
+          researchedAt: keepOrDate(researchedAt),
+          siSignedAt: keepOrDate(siSignedAt),
+        };
         const isNewWithSite = !existing && !!data.website;
         await prisma.installer.upsert({
           where: { id },
@@ -171,7 +178,7 @@ export class SyncService {
       case "project": {
         const parsed = projectInput.safeParse(raw);
         if (!parsed.success) return rejected(change.id, parsed.error);
-        const { id, updatedAt, closingDate, handedOffAt, protectedUntil, ...rest } = parsed.data;
+        const { id, updatedAt, closingDate, handedOffAt, protectedUntil, oppRegisteredAt, ...rest } = parsed.data;
         // Linked records must exist and be in the same country (no cross-country hand-offs)
         if (rest.siInstallerId) {
           const si = await prisma.installer.findUnique({ where: { id: rest.siInstallerId } });
@@ -192,6 +199,7 @@ export class SyncService {
           closingDate: toDate(closingDate),
           handedOffAt: toDate(handedOffAt),
           protectedUntil: toDate(protectedUntil),
+          oppRegisteredAt: oppRegisteredAt === undefined ? undefined : toDate(oppRegisteredAt),
           updatedAt: new Date(updatedAt),
           deletedAt: null,
         };

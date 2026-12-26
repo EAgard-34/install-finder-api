@@ -29,7 +29,8 @@ async function assertPublicUrl(raw: string): Promise<URL> {
   return url;
 }
 
-async function fetchPage(raw: string): Promise<string | null> {
+/** One public web page as text, or null. Refuses internal addresses and stops at 1.5 MB. */
+export async function fetchPage(raw: string): Promise<string | null> {
   let current = raw;
   for (let hop = 0; hop < 4; hop++) {
     const url = await assertPublicUrl(current);

@@ -7,6 +7,7 @@
 import { z } from "zod";
 import { COUNTRY_CODES, isValidPhone } from "./countries";
 import { PRODUCT_IDS } from "./products";
+import { CONTACT_ROLES, SECTORS, SEGMENTS, sectorsFor } from "./targets";
 
 export const BRANDS = [
   "Dahua",
@@ -148,6 +149,31 @@ export const optionalArea = z
 
 export const isoDate = z.string().datetime({ offset: true, message: "v.date" });
 
+/** People at a company, ministry or site. At least a name, an email or a phone. */
+export const MAX_CONTACTS = 8;
+const contactPersonName = z
+  .union([trimmed(2, 80).regex(/^[\p{L} .,'’()\-]+$/u, "v.badChars"), z.literal("")])
+  .optional()
+  .nullable()
+  .transform((v) => (v ? v : null));
+export const contactInput = z
+  .object({
+    role: z.enum(CONTACT_ROLES),
+    name: contactPersonName,
+    email: optionalEmail,
+    phone: optionalPhone,
+    /** Extension: 1-6 digits */
+    ext: z
+      .union([z.string().trim().regex(/^\d{1,6}$/, "v.ext"), z.literal("")])
+      .optional()
+      .nullable()
+      .transform((v) => (v ? v : null)),
+    /** The web search found this name or email on the page it came from */
+    confirmed: z.boolean().default(false),
+  })
+  .refine((c) => c.name || c.email || c.phone, { message: "v.contactEmpty", path: ["name"] });
+export type Contact = z.infer<typeof contactInput>;
+
 export const installerInput = z
   .object({
     id: uuid,
@@ -176,9 +202,21 @@ export const installerInput = z
     // Who/when/how the registration was checked (optional)
     businessVerifiedAt: isoDate.optional().nullable(),
     businessVerifiedSource: z.enum(VERIFY_SOURCES).optional().nullable(),
+    // Optional without defaults: an older copy of the app that doesn't know these must not blank them
+    segment: z.enum(SEGMENTS).optional(),
+    sector: z.enum(SECTORS).optional().nullable(),
+    contacts: z.array(contactInput).max(MAX_CONTACTS, `v.contactsMax:${MAX_CONTACTS}`).optional(),
+    sourceUrls: z.array(httpUrl).max(5).optional(),
+    researchedAt: isoDate.optional().nullable(),
+    siSignedAt: isoDate.optional().nullable(),
     updatedAt: isoDate,
   })
   .superRefine((v, ctx) => {
+    if (v.siSignedAt && !v.registeredBusiness) ctx.addIssue({ code: "custom", path: ["siSignedAt"], message: "v.signNeedsRegistered" });
+    if (v.siSignedAt && new Date(v.siSignedAt).getTime() > Date.now() + 5 * 60_000) ctx.addIssue({ code: "custom", path: ["siSignedAt"], message: "v.notFuture" });
+    v.contacts?.forEach((c, i) => {
+      if (c.phone && !isValidPhone(c.phone, v.country)) ctx.addIssue({ code: "custom", path: ["contacts", i, "phone"], message: "v.phoneCountry" });
+    });
     if (v.businessVerifiedAt && !v.businessVerifiedSource) {
       ctx.addIssue({ code: "custom", path: ["businessVerifiedSource"], message: "v.verifySourceRequired" });
     }
@@ -341,6 +379,13 @@ export const projectInput = z
     distributorId: uuid.optional().nullable(),
     handedOffAt: isoDate.optional().nullable(),
     protectedUntil: isoDate.optional().nullable(),
+    // Opportunity registered on Dahua's own platform (done there by hand, recorded here)
+    oppRegisteredAt: isoDate.optional().nullable(),
+    oppRef: z
+      .union([trimmed(2, 60).regex(/^[A-Za-z0-9 \/.\-_#()]+$/, "v.badChars"), z.literal("")])
+      .optional()
+      .nullable()
+      .transform((v) => (v === undefined ? undefined : v ? v : null)),
     lostReason: optionalText(300),
     notes: optionalText(2000),
     updatedAt: isoDate,
@@ -355,6 +400,7 @@ export const projectInput = z
         ctx.addIssue({ code: "custom", path: ["protectedUntil"], message: `v.protectionRange:${PROTECTION_DAYS.max}` });
       }
     }
+    if (v.oppRegisteredAt && !v.estValueUsd) ctx.addIssue({ code: "custom", path: ["estValueUsd"], message: "v.oppNeedsValue" });
     if (v.stage === "LOST" && !v.lostReason) ctx.addIssue({ code: "custom", path: ["lostReason"], message: "v.lostReasonRequired" });
     if (v.source === "PUBLIC_TENDER" && STAGE_ORDER.indexOf(v.stage) >= STAGE_ORDER.indexOf("TENDER") && !v.tenderRef && !v.tenderUrl) {
       ctx.addIssue({ code: "custom", path: ["tenderRef"], message: "v.tenderRefRequired" });
@@ -368,6 +414,8 @@ export const ACTIVITY_STATUSES = ["OPEN", "DONE", "CANCELLED"] as const;
 export const REMIND_MINUTES = [0, 15, 30, 60, 1440] as const;
 
 export const KPI_METRICS = [
+  "SI_SIGNED",
+  "VALUE_REGISTERED_USD",
   "INSTALLERS_ADDED",
   "INSTALLERS_VERIFIED",
   "MEETINGS",
@@ -538,4 +586,28 @@ export const reportEmailsInput = z.object({
     .array(email)
     .max(MAX_REPORT_EMAILS, `v.emailsMax:${MAX_REPORT_EMAILS}`)
     .transform((list) => [...new Set(list)]),
+});
+
+/* ------------------------------ Target search and documents ------------------------------ */
+export const targetSearchInput = z
+  .object({
+    country,
+    segment: z.enum(SEGMENTS).refine((s) => s !== "INSTALLER", "v.invalid"),
+    sector: z.enum(SECTORS).optional().nullable().transform((v) => v ?? null),
+    /** true = search the web again even if there is a recent saved result */
+    refresh: z.boolean().default(false),
+  })
+  .superRefine((v, ctx) => {
+    const allowed = sectorsFor(v.segment);
+    if (allowed.length ? !allowed.some((s) => s.id === v.sector) : v.sector !== null) ctx.addIssue({ code: "custom", path: ["sector"], message: "v.sector" });
+  });
+
+export const DOC_KINDS = ["REGISTRATION", "TAX", "INSURANCE", "OTHER"] as const;
+export const DOC_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp"] as const;
+export const MAX_DOC_BYTES = 10 * 1024 * 1024;
+export const MAX_DOCS_PER_LEAD = 10;
+/** File names: letters, numbers, spaces and . _ - ( ) */
+export const docUpload = z.object({
+  kind: z.enum(DOC_KINDS),
+  name: trimmed(1, 100).regex(/^[\p{L}\p{N} ._()\-]+$/u, "v.badChars"),
 });

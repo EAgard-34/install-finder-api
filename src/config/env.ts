@@ -23,6 +23,11 @@ const schema = z.object({
   // Brave Search API key for the tender web search (optional: without it only development-bank notices are searched)
   BRAVE_SEARCH_API_KEY: optional,
   TENDER_SEARCH_LIMIT_PER_HOUR: z.coerce.number().int().min(1).max(500).default(30),
+  // Claude API key for the target searches: top companies, government contacts, construction... (optional: off without it)
+  ANTHROPIC_API_KEY: optional,
+  ANTHROPIC_MODEL: z.string().regex(/^claude-[a-z0-9-]+$/).default("claude-sonnet-5-6"),
+  /** Paid target searches allowed per day, for the whole team */
+  TARGET_SEARCHES_PER_DAY: z.coerce.number().int().min(1).max(500).default(20),
   // Meta lead ads (optional: the webhook is switched off unless all three are set)
   META_APP_SECRET: optional,
   META_VERIFY_TOKEN: optional.refine((v) => !v || v.length >= 16, "META_VERIFY_TOKEN must be at least 16 characters"),

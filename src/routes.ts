@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, raw } from "express";
 import { container } from "tsyringe";
 import { z } from "zod";
 import { env } from "./config/env";
@@ -10,7 +10,9 @@ import { PlacesService } from "./domains/places/PlacesService";
 import { SyncService, pushBody } from "./domains/sync/SyncService";
 import { KpiService } from "./domains/kpi/KpiService";
 import { TenderService } from "./domains/tenders/TenderService";
-import { kpiProgressInput, pageQuery, placesSearchInput, registerInput, reportEmailsInput, tenderSearchInput, userInput, uuid } from "./validation/rules";
+import { TargetService } from "./domains/targets/TargetService";
+import { DocumentService } from "./domains/documents/DocumentService";
+import { DOC_TYPES, MAX_DOC_BYTES, docUpload, kpiProgressInput, pageQuery, placesSearchInput, registerInput, reportEmailsInput, targetSearchInput, tenderSearchInput, userInput, uuid } from "./validation/rules";
 
 export const router = Router();
 type Handler = (req: import("express").Request, res: import("express").Response) => Promise<unknown>;
@@ -61,6 +63,34 @@ router.post("/tenders/search", h(async (req, res) => {
   const input = parse(tenderSearchInput, req.body);
   takeSearchBudget("tenders", req.user!.id, 1, env.TENDER_SEARCH_LIMIT_PER_HOUR);
   res.json(await container.resolve(TenderService).search(input));
+}));
+
+/* ---- Target search: top companies, government, construction, consultants, private sites ---- */
+router.post("/targets/search", h(async (req, res) => {
+  res.json(await container.resolve(TargetService).start(parse(targetSearchInput, req.body), req.user!.id));
+}));
+router.get("/targets/search/:id", h(async (req, res) => {
+  res.json(await container.resolve(TargetService).get(parse(uuid, req.params.id)));
+}));
+
+/* ---- Company documents (registration certificate etc.) ---- */
+router.get("/leads/:id/documents", h(async (req, res) => {
+  res.json(await container.resolve(DocumentService).list(parse(uuid, req.params.id)));
+}));
+router.post("/leads/:id/documents", raw({ type: [...DOC_TYPES], limit: MAX_DOC_BYTES }), h(async (req, res) => {
+  const doc = await container.resolve(DocumentService).add(parse(uuid, req.params.id), req.user!.id, parse(docUpload, req.query), req.body);
+  res.status(201).json(doc);
+}));
+router.get("/documents/:id/file", h(async (req, res) => {
+  const doc = await container.resolve(DocumentService).file(parse(uuid, req.params.id));
+  res.setHeader("Content-Type", doc.mime);
+  res.setHeader("Content-Disposition", "attachment");
+  res.setHeader("Cache-Control", "private, no-store");
+  res.end(Buffer.from(doc.data));
+}));
+router.delete("/documents/:id", h(async (req, res) => {
+  await container.resolve(DocumentService).remove(parse(uuid, req.params.id));
+  res.json({ ok: true });
 }));
 
 /* ---- KPI figures counted from the records themselves ---- */

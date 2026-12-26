@@ -1,5 +1,6 @@
 import { injectable } from "tsyringe";
 import { prisma } from "../../lib/prisma";
+import { SECURITY_SEGMENTS } from "../../validation/targets";
 import type { KPI_METRICS, KPI_PERIODS } from "../../validation/rules";
 
 type Period = (typeof KPI_PERIODS)[number];
@@ -35,8 +36,11 @@ export class KpiService {
     };
     const [specified, wonIds] = await Promise.all([reached("SPEC_IN"), reached("WON")]);
 
-    const [added, verified, meetings, followUps, trainings, trained, projects, specifiedLive, won] = await Promise.all([
-      prisma.installer.count({ where: { ...live, createdAt: within } }),
+    const security = { segment: { in: [...SECURITY_SEGMENTS] } };
+    const [signed, registered, added, verified, meetings, followUps, trainings, trained, projects, specifiedLive, won] = await Promise.all([
+      prisma.installer.count({ where: { ...live, siSignedAt: within } }),
+      prisma.project.aggregate({ where: { ...live, oppRegisteredAt: within }, _sum: { estValueUsd: true } }),
+      prisma.installer.count({ where: { ...live, ...security, createdAt: within } }),
       prisma.installer.count({ where: { ...live, registeredBusiness: true, businessVerifiedAt: within } }),
       done(["MEETING", "SITE_VISIT"]),
       done(["CALL", "FOLLOW_UP", "MESSAGE", "EMAIL"]),
@@ -49,6 +53,8 @@ export class KpiService {
     ]);
 
     return {
+      SI_SIGNED: signed,
+      VALUE_REGISTERED_USD: registered._sum.estValueUsd ?? 0,
       INSTALLERS_ADDED: added,
       INSTALLERS_VERIFIED: verified,
       MEETINGS: meetings,

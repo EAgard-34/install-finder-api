@@ -9,6 +9,9 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
   if (err instanceof SyntaxError) {
     return res.status(400).json({ error: "Invalid JSON" });
   }
+  if ((err as { type?: string })?.type === "entity.too.large") {
+    return res.status(413).json({ error: "File is too big" });
+  }
   console.error(err);
   res.status(500).json({ error: "Something went wrong" });
 }

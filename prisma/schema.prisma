@@ -98,6 +98,15 @@ model Installer {
   /// When/how the company registration was checked (registry search, government supplier registration, certificate)
   businessVerifiedAt     DateTime?
   businessVerifiedSource String?
+  /// Kind of target: INSTALLER, TOP_SI, GOVERNMENT, CONSTRUCTION_MAJOR... (validation/targets.ts)
+  segment          String           @default("INSTALLER")
+  sector           String?
+  /// [{ role, name, email, phone, ext, confirmed }]
+  contacts         Json             @default("[]")
+  sourceUrls       String[]         @default([])
+  researchedAt     DateTime?
+  /// When this SI signed up with Dahua (counts towards the SI KPI)
+  siSignedAt       DateTime?
   enrichmentStatus EnrichmentStatus @default(NONE)
   createdById      String?
   createdBy        User?            @relation("InstallerCreatedBy", fields: [createdById], references: [id])
@@ -109,6 +118,7 @@ model Installer {
   invitations Invitation[]
   promoSends  PromoSend[]
   siProjects  Project[]   @relation("ProjectSI")
+  documents   LeadDocument[]
 
   @@index([serverUpdatedAt])
   @@index([country])
@@ -257,6 +267,9 @@ model Project {
   distributorId   String?
   handedOffAt     DateTime?
   protectedUntil  DateTime?
+  /// Opportunity registered on Dahua's own platform
+  oppRegisteredAt DateTime?
+  oppRef          String?
   lostReason      String?
   notes           String?
   createdAt       DateTime  @default(now())
@@ -343,4 +356,47 @@ model WaGroup {
   deletedAt       DateTime?
 
   @@index([userId, serverUpdatedAt])
+}
+
+/// Company documents (registration certificate...) kept for reference
+model LeadDocument {
+  id           String   @id @default(uuid())
+  installerId  String
+  kind         String
+  name         String
+  mime         String
+  size         Int
+  data         Bytes
+  uploadedById String?
+  createdAt    DateTime @default(now())
+
+  installer Installer @relation(fields: [installerId], references: [id])
+
+  @@index([installerId])
+}
+
+/// One web search per country + segment + sector, kept so it isn't paid for twice
+model TargetSearch {
+  id         String    @id @default(uuid())
+  country    String
+  segment    String
+  /// "" when the segment has no sectors
+  sector     String    @default("")
+  /// RUNNING, DONE or FAILED
+  status     String
+  items      Json      @default("[]")
+  error      String?
+  startedAt  DateTime
+  finishedAt DateTime?
+
+  @@unique([country, segment, sector])
+}
+
+/// Every paid web search started, for the daily limit
+model TargetSearchRun {
+  id        String   @id @default(uuid())
+  userId    String
+  startedAt DateTime @default(now())
+
+  @@index([startedAt])
 }

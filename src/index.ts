@@ -32,5 +32,6 @@ app.listen(env.PORT, () => {
   ensureFirstAdmin().catch((e) => console.error("First admin:", e));
   console.log(`Installer Finder API on :${env.PORT}`);
   console.log(metaEnabled ? "Facebook lead ads webhook: on" : "Facebook lead ads webhook: off (META_* not set)");
+  console.log(env.ANTHROPIC_API_KEY ? "Target search: on" : "Target search: off (ANTHROPIC_API_KEY not set)");
   console.log(env.BRAVE_SEARCH_API_KEY ? "Tender web search: on" : "Tender web search: off (BRAVE_SEARCH_API_KEY not set)");
 });
