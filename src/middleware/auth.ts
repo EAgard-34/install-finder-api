@@ -13,35 +13,65 @@ declare global {
   }
 }
 
+/** Who is calling, from their Firebase ID token */
+async function identify(req: Request) {
+  const header = req.header("authorization") ?? "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  if (!token) throw new HttpError(401, "Not signed in");
+  const decoded = await firebaseAuth.verifyIdToken(token, true).catch(() => {
+    throw new HttpError(401, "Session expired, please sign in again");
+  });
+  return { uid: decoded.uid, email: decoded.email?.toLowerCase() ?? null, verified: decoded.email_verified === true };
+}
+
 /**
- * Verifies the Firebase ID token. Only people an admin has added (by email)
- * can use the API; their Firebase UID is linked on first sign-in.
- * Internal DB id (User.id) is what the rest of the code uses - never the UID.
+ * The team member behind a login. A Firebase account is linked to a member by email
+ * on first use, and only once Firebase has confirmed the person owns that email.
  */
+async function findMember(who: Awaited<ReturnType<typeof identify>>): Promise<User | null> {
+  const linked = await prisma.user.findUnique({ where: { firebaseUid: who.uid } });
+  if (linked || !who.email || !who.verified) return linked;
+  const byEmail = await prisma.user.findUnique({ where: { email: who.email } });
+  if (!byEmail || byEmail.firebaseUid) return null;
+  return prisma.user.update({ where: { id: byEmail.id }, data: { firebaseUid: who.uid } });
+}
+
+/** Everything except the join steps: approved, active members only. */
 export async function requireAuth(req: Request, _res: Response, next: NextFunction) {
   try {
-    const header = req.header("authorization") ?? "";
-    const token = header.startsWith("Bearer ") ? header.slice(7) : null;
-    if (!token) throw new HttpError(401, "Not signed in");
-
-    const decoded = await firebaseAuth.verifyIdToken(token, true).catch(() => {
-      throw new HttpError(401, "Session expired, please sign in again");
-    });
-
-    let user = await prisma.user.findUnique({ where: { firebaseUid: decoded.uid } });
-    if (!user && decoded.email && decoded.email_verified !== false) {
-      const byEmail = await prisma.user.findUnique({ where: { email: decoded.email.toLowerCase() } });
-      if (byEmail && !byEmail.firebaseUid) {
-        user = await prisma.user.update({ where: { id: byEmail.id }, data: { firebaseUid: decoded.uid } });
-      }
-    }
+    const user = await findMember(await identify(req));
     if (!user || !user.active) throw new HttpError(403, "Your account doesn't have access to this app");
-
     req.user = user;
     next();
   } catch (e) {
     next(e);
   }
+}
+
+export type AccessStatus = "UNVERIFIED" | "NEW" | "PENDING" | "ACTIVE" | "DECLINED";
+
+/** Where someone is in the joining steps. Tells them nothing about anyone else. */
+export async function accessStatus(req: Request): Promise<AccessStatus> {
+  const who = await identify(req);
+  const user = await findMember(who);
+  if (user) return user.active ? "ACTIVE" : user.requestedAt ? "PENDING" : "DECLINED";
+  return who.verified ? "NEW" : "UNVERIFIED";
+}
+
+const MAX_WAITING = 100;
+
+/** Ask to join. Never gives access by itself: the member starts inactive until an admin approves. */
+export async function requestAccess(req: Request, input: { name: string; company: string | null }): Promise<AccessStatus> {
+  const status = await accessStatus(req);
+  if (status !== "NEW") return status;
+  const who = await identify(req);
+  if ((await prisma.user.count({ where: { active: false, requestedAt: { not: null } } })) >= MAX_WAITING) {
+    throw new HttpError(429, "Too many requests are waiting. Try again later.");
+  }
+  const existing = await prisma.user.findUnique({ where: { email: who.email! } });
+  if (existing) throw new HttpError(409, "That email is already in use");
+  await prisma.user.create({ data: { ...input, email: who.email!, firebaseUid: who.uid, role: "MEMBER", active: false, requestedAt: new Date() } });
+  return "PENDING";
 }
 
 export function requireAdmin(req: Request, _res: Response, next: NextFunction) {

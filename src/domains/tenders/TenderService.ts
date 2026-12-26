@@ -4,7 +4,8 @@ import { env } from "../../config/env";
 import { HttpError } from "../../lib/errors";
 import { countryByCode, type SearchLang } from "../../validation/countries";
 import type { tenderSearchInput } from "../../validation/rules";
-import { cleanText, isClosed, looksLikeTender, scoreTender } from "./tenderText";
+import { tenderWords } from "../../validation/products";
+import { cleanText, isClosed, looksLikeTender, mentionsAny, scoreTender } from "./tenderText";
 
 type Input = z.infer<typeof tenderSearchInput>;
 export type TenderHit = {
@@ -16,8 +17,8 @@ export type TenderHit = {
   closing: string | null; // ISO date when known
   reference: string | null;
   buyer: string | null;
-  /** Mentions cameras, access control, alarms and similar */
-  security: boolean;
+  /** Mentions the product lines picked, or any security equipment when none were */
+  match: boolean;
 };
 
 const DAYS = { WEEK: 7, MONTH: 31, YEAR: 365 } as const;
@@ -29,6 +30,14 @@ const QUERIES: Record<SearchLang, [string, string]> = {
   es: ["licitación CCTV OR videovigilancia OR \"control de acceso\"", "licitación pública construcción OR diseño hospital OR escuela OR edificio"],
   fr: ["appel d'offres vidéosurveillance OR \"contrôle d'accès\" OR sécurité", "appel d'offres construction OR conception hôpital OR école OR bâtiment"],
   nl: ["aanbesteding camerabewaking OR toegangscontrole OR beveiliging", "aanbesteding bouw OR ontwerp ziekenhuis OR school OR gebouw"],
+};
+
+const TENDER_WORD: Record<SearchLang, string> = { en: "tender", es: "licitación", fr: "appel d'offres", nl: "aanbesteding" };
+
+/** Is this notice about what the person sells? */
+const matcher = (topics: Input["topics"], country: string) => {
+  const words = tenderWords(topics, country);
+  return (text: string) => (words.length ? mentionsAny(text, words) : scoreTender(text) > 0);
 };
 
 async function getJson(url: URL, headers: Record<string, string> = {}): Promise<unknown> {
@@ -67,12 +76,13 @@ export class TenderService {
     const items = results
       .flatMap((r) => (r.status === "fulfilled" ? r.value : []))
       .filter((t) => !isClosed(t.closing) && !seen.has(t.url) && seen.add(t.url))
-      .sort((a, b) => Number(b.security) - Number(a.security) || (b.published ?? "").localeCompare(a.published ?? ""));
+      .sort((a, b) => Number(b.match) - Number(a.match) || (b.published ?? "").localeCompare(a.published ?? ""));
     return { items: items.slice(0, 60), webSearch, failed };
   }
 
   /** World Bank procurement notices: a free, public, official API */
-  private async worldBank({ country, age, keyword }: Input): Promise<TenderHit[]> {
+  private async worldBank({ country, age, keyword, topics }: Input): Promise<TenderHit[]> {
+    const matches = matcher(topics, country);
     const name = countryByCode(country)!.name.en;
     const url = new URL("https://search.worldbank.org/api/v2/procnotices");
     url.search = new URLSearchParams({ format: "json", rows: "50", srt: "noticedate", order: "desc", project_ctry_name: name, ...(keyword ? { qterm: keyword } : {}) }).toString();
@@ -100,17 +110,21 @@ export class TenderService {
         closing: isoOrNull(n.submission_deadline_date),
         reference: cleanText(n.bid_reference_no, 60).replace(/[^A-Za-z0-9 /.\-_#()]/g, "").trim() || null,
         buyer: cleanText(n.contact_organization, 120) || null,
-        security: scoreTender(`${title} ${text}`) > 0,
+        match: matches(`${title} ${text}`),
       }];
     });
   }
 
   /** Web search through Brave's paid API. Results are shown, never stored. */
-  private async web({ country, age, keyword }: Input): Promise<TenderHit[]> {
+  private async web({ country, age, keyword, topics }: Input): Promise<TenderHit[]> {
+    const matches = matcher(topics, country);
     const c = countryByCode(country)!;
     const lang = c.searchLangs[0];
+    // Picked product lines replace the general security search; the big-projects search always runs
+    const [security, building] = QUERIES[lang];
+    const picked = tenderWords(topics, country).slice(0, 10).map((w) => `"${w}"`).join(" OR ");
     const pages = await Promise.all(
-      QUERIES[lang].map((q) => {
+      [picked ? `${TENDER_WORD[lang]} ${picked}` : security, building].map((q) => {
         const url = new URL("https://api.search.brave.com/res/v1/web/search");
         url.search = new URLSearchParams({
           q: `${q} ${keyword ? `"${keyword}" ` : ""}"${lang === "es" ? c.name.es : lang === "fr" ? c.name.fr : c.name.en}"`,
@@ -137,7 +151,7 @@ export class TenderService {
           closing: null, // web pages don't give this reliably, so the person reads it off the notice
           reference: null,
           buyer: null,
-          security: scoreTender(`${title} ${snippet}`) > 0,
+          match: matches(`${title} ${snippet}`),
         }];
       });
     });

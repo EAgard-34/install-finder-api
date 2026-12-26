@@ -31,7 +31,7 @@ export class KpiService {
 
     const reached = async (stage: string) => {
       const events = await prisma.projectStageEvent.findMany({ where: { stage, at: within }, select: { projectId: true } });
-      return events.map((e) => e.projectId);
+      return events.map((e: { projectId: string }) => e.projectId);
     };
     const [specified, wonIds] = await Promise.all([reached("SPEC_IN"), reached("WON")]);
 

@@ -31,3 +31,13 @@ export function scoreTender(text: string): number {
 
 /** Closed = the closing day is over (no time zone is given, so the whole day counts as open) */
 export const isClosed = (iso: string | null, now = Date.now()) => iso !== null && new Date(iso).getTime() + 86_400_000 < now;
+
+/** Whether any of these words or phrases appears as a whole word (accents and case don't matter) */
+export function mentionsAny(text: string, words: readonly string[]): boolean {
+  const plain = (v: string) => v.normalize("NFD").replace(/\p{M}/gu, "").replace(/[’]/g, "'").toLowerCase();
+  const hay = ` ${plain(text).replace(/[^\p{L}\p{N}']+/gu, " ")} `;
+  return words.some((w) => {
+    const needle = plain(w).replace(/[^\p{L}\p{N}']+/gu, " ").trim();
+    return needle !== "" && (hay.includes(` ${needle} `) || hay.includes(` ${needle}s `));
+  });
+}
