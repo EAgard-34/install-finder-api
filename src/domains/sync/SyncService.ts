@@ -4,18 +4,25 @@ import { z } from "zod";
 import { prisma } from "../../lib/prisma";
 import { EnrichmentQueue } from "../../jobs/enrichQueue";
 import {
+  activityInput,
   distributorInput,
+  projectInput,
+  specifierInput,
   installerInput,
   invitationInput,
+  kpiInput,
   isoDate,
   promoSendInput,
   promotionInput,
   trainingInput,
   uuid,
+  waGroupInput,
 } from "../../validation/rules";
 
-export const ENTITIES = ["installer", "training", "invitation", "promotion", "promosend", "distributor"] as const;
+export const ENTITIES = ["installer", "training", "invitation", "promotion", "promosend", "distributor", "specifier", "project", "activity", "kpi", "wagroup"] as const;
 type EntityName = (typeof ENTITIES)[number];
+/** Private to the person who made them: never sent to, or changed by, anyone else */
+const PERSONAL: readonly EntityName[] = ["activity", "kpi", "wagroup"];
 
 export const pushBody = z.object({
   changes: z
@@ -75,8 +82,13 @@ export class SyncService {
       promotion: prisma.promotion,
       promosend: prisma.promoSend,
       distributor: prisma.distributor,
+      specifier: prisma.specifier,
+      project: prisma.project,
+      activity: prisma.activity,
+      kpi: prisma.kpi,
+      wagroup: prisma.waGroup,
     }[entity] as unknown as {
-      findUnique(args: { where: { id: string } }): Promise<{ updatedAt: Date } | null>;
+      findUnique(args: { where: { id: string } }): Promise<{ updatedAt: Date; userId?: string; stage?: string } | null>;
       update(args: unknown): Promise<unknown>;
     };
   }
@@ -85,6 +97,9 @@ export class SyncService {
     const incomingAt = new Date(change.updatedAt);
     const model = this.model(change.entity);
     const existing = await model.findUnique({ where: { id: change.id } });
+    if (existing && PERSONAL.includes(change.entity) && existing.userId !== userId) {
+      return { id: change.id, result: "rejected", error: "forbidden" };
+    }
     if (existing && existing.updatedAt > incomingAt) return { id: change.id, result: "stale" };
 
     if (change.op === "delete") {
@@ -98,7 +113,8 @@ export class SyncService {
       case "installer": {
         const parsed = installerInput.safeParse(raw);
         if (!parsed.success) return rejected(change.id, parsed.error);
-        const { id, updatedAt, ...data } = parsed.data;
+        const { id, updatedAt, businessVerifiedAt, ...rest } = parsed.data;
+        const data = { ...rest, businessVerifiedAt: businessVerifiedAt ? new Date(businessVerifiedAt) : null };
         const isNewWithSite = !existing && !!data.website;
         await prisma.installer.upsert({
           where: { id },
@@ -140,6 +156,87 @@ export class SyncService {
         const { id, updatedAt, ...rest } = parsed.data;
         const data = { ...rest, updatedAt: new Date(updatedAt), deletedAt: null };
         await prisma.distributor.upsert({ where: { id }, update: data, create: { id, ...data } });
+        return { id, result: "applied" };
+      }
+
+      case "specifier": {
+        const parsed = specifierInput.safeParse(raw);
+        if (!parsed.success) return rejected(change.id, parsed.error);
+        const { id, updatedAt, ...rest } = parsed.data;
+        const data = { ...rest, updatedAt: new Date(updatedAt), deletedAt: null };
+        await prisma.specifier.upsert({ where: { id }, update: data, create: { id, ...data } });
+        return { id, result: "applied" };
+      }
+
+      case "project": {
+        const parsed = projectInput.safeParse(raw);
+        if (!parsed.success) return rejected(change.id, parsed.error);
+        const { id, updatedAt, closingDate, handedOffAt, protectedUntil, ...rest } = parsed.data;
+        // Linked records must exist and be in the same country (no cross-country hand-offs)
+        if (rest.siInstallerId) {
+          const si = await prisma.installer.findUnique({ where: { id: rest.siInstallerId } });
+          if (!si || si.deletedAt) return { id, result: "rejected", error: "missing_parent" };
+          if (si.country !== rest.country) return { id, result: "rejected", error: "invalid", fields: { siInstallerId: ["v.sameCountry"] } };
+        }
+        if (rest.distributorId) {
+          const d = await prisma.distributor.findUnique({ where: { id: rest.distributorId } });
+          if (!d || d.deletedAt) return { id, result: "rejected", error: "missing_parent" };
+        }
+        if (rest.specifierId) {
+          const sp = await prisma.specifier.findUnique({ where: { id: rest.specifierId } });
+          if (!sp || sp.deletedAt) return { id, result: "rejected", error: "missing_parent" };
+        }
+        const toDate = (v?: string | null) => (v ? new Date(v) : null);
+        const data = {
+          ...rest,
+          closingDate: toDate(closingDate),
+          handedOffAt: toDate(handedOffAt),
+          protectedUntil: toDate(protectedUntil),
+          updatedAt: new Date(updatedAt),
+          deletedAt: null,
+        };
+        await prisma.project.upsert({ where: { id }, update: data, create: { id, ...data } });
+        if (existing?.stage !== rest.stage) {
+          // The first time a project reaches a stage is what counts towards KPIs
+          await prisma.projectStageEvent.upsert({
+            where: { projectId_stage: { projectId: id, stage: rest.stage } },
+            update: {},
+            create: { projectId: id, stage: rest.stage, at: new Date(updatedAt) },
+          });
+        }
+        return { id, result: "applied" };
+      }
+
+      case "activity": {
+        const parsed = activityInput.safeParse(raw);
+        if (!parsed.success) return rejected(change.id, parsed.error);
+        const { id, updatedAt, startsAt, completedAt, ...rest } = parsed.data;
+        const data = {
+          ...rest,
+          startsAt: new Date(startsAt),
+          completedAt: completedAt ? new Date(completedAt) : null,
+          updatedAt: new Date(updatedAt),
+          deletedAt: null,
+        };
+        await prisma.activity.upsert({ where: { id }, update: data, create: { id, userId, ...data } });
+        return { id, result: "applied" };
+      }
+
+      case "kpi": {
+        const parsed = kpiInput.safeParse(raw);
+        if (!parsed.success) return rejected(change.id, parsed.error);
+        const { id, updatedAt, ...rest } = parsed.data;
+        const data = { ...rest, updatedAt: new Date(updatedAt), deletedAt: null };
+        await prisma.kpi.upsert({ where: { id }, update: data, create: { id, userId, ...data } });
+        return { id, result: "applied" };
+      }
+
+      case "wagroup": {
+        const parsed = waGroupInput.safeParse(raw);
+        if (!parsed.success) return rejected(change.id, parsed.error);
+        const { id, updatedAt, ...rest } = parsed.data;
+        const data = { ...rest, updatedAt: new Date(updatedAt), deletedAt: null };
+        await prisma.waGroup.upsert({ where: { id }, update: data, create: { id, userId, ...data } });
         return { id, result: "applied" };
       }
 
@@ -200,26 +297,32 @@ export class SyncService {
   }
 
   /** Everything changed since the cursor, including soft-deletes. */
-  async pull(since: Date | null) {
+  async pull(since: Date | null, userId: string) {
     const serverTime = new Date();
     const where = since
       ? { serverUpdatedAt: { gt: since, lte: serverTime } }
       : { deletedAt: null, serverUpdatedAt: { lte: serverTime } };
     const LIMIT = 5000;
+    const mine = { where: { ...where, userId }, take: LIMIT, orderBy: { serverUpdatedAt: "asc" as const } };
     const args = { where, take: LIMIT, orderBy: { serverUpdatedAt: "asc" as const } };
-    const [installers, trainings, invitations, promotions, promoSends, distributors] = await Promise.all([
+    const [installers, trainings, invitations, promotions, promoSends, distributors, specifiers, projects, activities, kpis, waGroups] = await Promise.all([
       prisma.installer.findMany(args),
       prisma.trainingSession.findMany(args),
       prisma.invitation.findMany(args),
       prisma.promotion.findMany(args),
       prisma.promoSend.findMany(args),
       prisma.distributor.findMany(args),
+      prisma.specifier.findMany(args),
+      prisma.project.findMany(args),
+      prisma.activity.findMany(mine),
+      prisma.kpi.findMany(mine),
+      prisma.waGroup.findMany(mine),
     ]);
-    const lists: { serverUpdatedAt: Date }[][] = [installers, trainings, invitations, promotions, promoSends, distributors];
+    const lists: { serverUpdatedAt: Date }[][] = [installers, trainings, invitations, promotions, promoSends, distributors, specifiers, projects, activities, kpis, waGroups];
     const full = lists.filter((l) => l.length === LIMIT);
     const cursor = full.length
       ? new Date(Math.min(...full.map((l) => l[l.length - 1].serverUpdatedAt.getTime())))
       : serverTime;
-    return { installers, trainings, invitations, promotions, promoSends, distributors, cursor: cursor.toISOString(), more: full.length > 0 };
+    return { installers, trainings, invitations, promotions, promoSends, distributors, specifiers, projects, activities, kpis, waGroups, cursor: cursor.toISOString(), more: full.length > 0 };
   }
 }

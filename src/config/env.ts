@@ -20,6 +20,9 @@ const schema = z.object({
   FIREBASE_PRIVATE_KEY: optional,
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   PLACES_SEARCH_LIMIT_PER_HOUR: z.coerce.number().int().min(1).max(1000).default(60),
+  // Brave Search API key for the tender web search (optional: without it only development-bank notices are searched)
+  BRAVE_SEARCH_API_KEY: optional,
+  TENDER_SEARCH_LIMIT_PER_HOUR: z.coerce.number().int().min(1).max(500).default(30),
   // Meta lead ads (optional: the webhook is switched off unless all three are set)
   META_APP_SECRET: optional,
   META_VERIFY_TOKEN: optional.refine((v) => !v || v.length >= 16, "META_VERIFY_TOKEN must be at least 16 characters"),

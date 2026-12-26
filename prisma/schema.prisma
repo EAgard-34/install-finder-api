@@ -90,6 +90,9 @@ model Installer {
   businessRegNo    String?
   /// Badge: registered Dahua partner / dealer
   dahuaPartner     Boolean          @default(false)
+  /// When/how the company registration was checked (registry search, government supplier registration, certificate)
+  businessVerifiedAt     DateTime?
+  businessVerifiedSource String?
   enrichmentStatus EnrichmentStatus @default(NONE)
   createdById      String?
   createdBy        User?            @relation("InstallerCreatedBy", fields: [createdById], references: [id])
@@ -100,6 +103,7 @@ model Installer {
 
   invitations Invitation[]
   promoSends  PromoSend[]
+  siProjects  Project[]   @relation("ProjectSI")
 
   @@index([serverUpdatedAt])
   @@index([country])
@@ -198,6 +202,140 @@ model Distributor {
   serverUpdatedAt DateTime  @updatedAt
   deletedAt       DateTime?
 
+  projects Project[]
+
   @@index([serverUpdatedAt])
   @@index([country])
+}
+
+/// Consultants, engineers, architects and others who write security into designs and tenders
+model Specifier {
+  id              String    @id
+  country         String
+  firm            String
+  contactName     String?
+  jobTitle        String?
+  role            String    @default("SECURITY_CONSULTANT")
+  stage           String    @default("IDENTIFIED")
+  /// E.164
+  phone           String?
+  email           String?
+  website         String?
+  notes           String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime
+  serverUpdatedAt DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  projects Project[]
+
+  @@index([serverUpdatedAt])
+  @@index([country])
+}
+
+/// A project to get Dahua specified on, then hand to one SI (deal registration) via a distributor
+model Project {
+  id              String    @id
+  country         String
+  name            String
+  client          String?
+  location        String?
+  source          String    @default("PRIVATE")
+  tenderRef       String?
+  tenderUrl       String?
+  closingDate     DateTime?
+  size            String    @default("MEDIUM")
+  estValueUsd     Int?
+  stage           String    @default("DESIGN")
+  specifierId     String?
+  siInstallerId   String?
+  distributorId   String?
+  handedOffAt     DateTime?
+  protectedUntil  DateTime?
+  lostReason      String?
+  notes           String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime
+  serverUpdatedAt DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  specifier   Specifier?   @relation(fields: [specifierId], references: [id])
+  si          Installer?   @relation("ProjectSI", fields: [siInstallerId], references: [id])
+  distributor Distributor? @relation(fields: [distributorId], references: [id])
+
+  @@index([serverUpdatedAt])
+  @@index([country])
+  @@index([stage])
+}
+
+/// When a project reached each stage, so KPIs can count by month / quarter / year
+model ProjectStageEvent {
+  id        String   @id @default(uuid())
+  projectId String
+  stage     String
+  at        DateTime
+
+  @@unique([projectId, stage])
+  @@index([stage, at])
+}
+
+/// One person's planner: meetings, visits, calls, follow-ups, messages. Only its owner can see it.
+model Activity {
+  id              String    @id
+  userId          String
+  country         String
+  type            String
+  title           String
+  startsAt        DateTime
+  remindMinutes   Int?
+  status          String    @default("OPEN")
+  location        String?
+  installerId     String?
+  projectId       String?
+  specifierId     String?
+  waGroupId       String?
+  message         String?
+  notes           String?
+  outcome         String?
+  completedAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime
+  serverUpdatedAt DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  @@index([userId, serverUpdatedAt])
+  @@index([userId, status, completedAt])
+}
+
+/// One person's KPI targets
+model Kpi {
+  id              String    @id
+  userId          String
+  metric          String
+  period          String
+  target          Int
+  name            String?
+  manualValue     Int?
+  manualPeriod    String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime
+  serverUpdatedAt DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  @@index([userId, serverUpdatedAt])
+}
+
+/// One person's WhatsApp group shortcuts
+model WaGroup {
+  id              String    @id
+  userId          String
+  name            String
+  inviteUrl       String?
+  notes           String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime
+  serverUpdatedAt DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  @@index([userId, serverUpdatedAt])
 }

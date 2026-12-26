@@ -5,6 +5,7 @@ import cors from "cors";
 import { env, metaEnabled } from "./config/env";
 import { router } from "./routes";
 import { metaWebhook } from "./domains/meta/metaWebhook";
+import { ensureFirstAdmin } from "./lib/firstAdmin";
 import { errorHandler } from "./middleware/error";
 
 const app = express();
@@ -28,6 +29,8 @@ app.use("/api", router);
 app.use(errorHandler);
 
 app.listen(env.PORT, () => {
+  ensureFirstAdmin().catch((e) => console.error("First admin:", e));
   console.log(`Installer Finder API on :${env.PORT}`);
   console.log(metaEnabled ? "Facebook lead ads webhook: on" : "Facebook lead ads webhook: off (META_* not set)");
+  console.log(env.BRAVE_SEARCH_API_KEY ? "Tender web search: on" : "Tender web search: off (BRAVE_SEARCH_API_KEY not set)");
 });

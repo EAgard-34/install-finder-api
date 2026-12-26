@@ -8,7 +8,9 @@ import { requireAdmin, requireAuth } from "./middleware/auth";
 import { parse } from "./middleware/validate";
 import { PlacesService } from "./domains/places/PlacesService";
 import { SyncService, pushBody } from "./domains/sync/SyncService";
-import { pageQuery, placesSearchInput, userInput, uuid } from "./validation/rules";
+import { KpiService } from "./domains/kpi/KpiService";
+import { TenderService } from "./domains/tenders/TenderService";
+import { kpiProgressInput, pageQuery, placesSearchInput, tenderSearchInput, userInput, uuid } from "./validation/rules";
 
 export const router = Router();
 type Handler = (req: import("express").Request, res: import("express").Response) => Promise<unknown>;
@@ -29,12 +31,13 @@ router.get("/me", h(async (req, res) => {
  * (Kept in memory: fine for one API instance; move to Redis if you run several.)
  */
 const searchBudget = new Map<string, { windowStart: number; used: number }>();
-function takeSearchBudget(userId: string, cost: number) {
+function takeSearchBudget(kind: "places" | "tenders", user: string, cost: number, limit: number) {
+  const userId = `${kind}:${user}`;
   const now = Date.now();
   const b = searchBudget.get(userId);
   const fresh = !b || now - b.windowStart > 60 * 60 * 1000;
   const used = fresh ? 0 : b!.used;
-  if (used + cost > env.PLACES_SEARCH_LIMIT_PER_HOUR) {
+  if (used + cost > limit) {
     throw new HttpError(429, "Search limit reached for this hour, try again later");
   }
   searchBudget.set(userId, { windowStart: fresh ? now : b!.windowStart, used: used + cost });
@@ -42,9 +45,22 @@ function takeSearchBudget(userId: string, cost: number) {
 
 router.post("/places/search", h(async (req, res) => {
   const input = parse(placesSearchInput, req.body);
-  takeSearchBudget(req.user!.id, input.keywords.length);
+  takeSearchBudget("places", req.user!.id, input.keywords.length, env.PLACES_SEARCH_LIMIT_PER_HOUR);
   const result = await container.resolve(PlacesService).search(input, req.user!.id);
   res.json(result);
+}));
+
+/* ---- Tenders: searched live and not stored; the person saves the ones they want as projects ---- */
+router.post("/tenders/search", h(async (req, res) => {
+  const input = parse(tenderSearchInput, req.body);
+  takeSearchBudget("tenders", req.user!.id, 1, env.TENDER_SEARCH_LIMIT_PER_HOUR);
+  res.json(await container.resolve(TenderService).search(input));
+}));
+
+/* ---- KPI figures counted from the records themselves ---- */
+router.post("/kpis/progress", h(async (req, res) => {
+  const ranges = parse(kpiProgressInput, req.body);
+  res.json(await container.resolve(KpiService).progress(req.user!.id, ranges));
 }));
 
 /* ---- Offline sync ---- */
@@ -54,7 +70,7 @@ router.post("/sync/push", h(async (req, res) => {
 }));
 router.get("/sync/pull", h(async (req, res) => {
   const { since } = parse(z.object({ since: z.string().datetime({ offset: true }).optional() }), req.query);
-  res.json(await container.resolve(SyncService).pull(since ? new Date(since) : null));
+  res.json(await container.resolve(SyncService).pull(since ? new Date(since) : null, req.user!.id));
 }));
 
 /* ---- Read-only list (the app normally reads its local copy) ---- */

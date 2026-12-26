@@ -47,6 +47,20 @@ export const INSTALLER_STATUSES = [
   "NOT_INTERESTED",
 ] as const;
 export const INVITATION_STATUSES = ["INVITED", "REGISTERED", "ATTENDED", "DECLINED"] as const;
+/** How a company's registration was checked */
+export const VERIFY_SOURCES = ["REGISTRY_SEARCH", "GOV_SUPPLIER_REG", "CERTIFICATE", "OTHER"] as const;
+
+/** Specifiers: the people who write security into project designs and tenders */
+export const SPECIFIER_ROLES = ["SECURITY_CONSULTANT", "MEP_ENGINEER", "ELECTRICAL_ENGINEER", "ARCHITECT", "PROJECT_MANAGER", "DEVELOPER", "PROCUREMENT", "OTHER"] as const;
+/** Relationship with a specifier: identified -> met -> presented -> Dahua in their spec template */
+export const SPECIFIER_STAGES = ["IDENTIFIED", "MET", "PRESENTED", "SPEC_TEMPLATE"] as const;
+
+/** Project pipeline, from design (best time to get specified) to the result */
+export const PROJECT_STAGES = ["DESIGN", "SPEC_IN", "TENDER", "BID", "AWARDED", "WON", "LOST"] as const;
+export const PROJECT_SIZES = ["LARGE", "MEDIUM", "SMALL"] as const;
+export const PROJECT_SOURCES = ["PUBLIC_TENDER", "PRIVATE", "REFERRAL", "OTHER"] as const;
+/** Days an SI's deal registration protects them on a project */
+export const PROTECTION_DAYS = { min: 30, max: 365, default: 90 } as const;
 export const MAX_KEYWORDS_PER_SEARCH = 8;
 
 /** E.164: + then 7-15 digits. The country-specific check runs on the whole object. */
@@ -158,9 +172,18 @@ export const installerInput = z
       .nullable()
       .transform((v) => (v ? v : null)),
     dahuaPartner: z.boolean().default(false),
+    // Who/when/how the registration was checked (optional)
+    businessVerifiedAt: isoDate.optional().nullable(),
+    businessVerifiedSource: z.enum(VERIFY_SOURCES).optional().nullable(),
     updatedAt: isoDate,
   })
   .superRefine((v, ctx) => {
+    if (v.businessVerifiedAt && !v.businessVerifiedSource) {
+      ctx.addIssue({ code: "custom", path: ["businessVerifiedSource"], message: "v.verifySourceRequired" });
+    }
+    if (v.businessVerifiedAt && new Date(v.businessVerifiedAt).getTime() > Date.now() + 5 * 60_000) {
+      ctx.addIssue({ code: "custom", path: ["businessVerifiedAt"], message: "v.notFuture" });
+    }
     if (v.registeredBusiness && !v.businessRegNo) {
       ctx.addIssue({ code: "custom", path: ["businessRegNo"], message: "v.regNoRequired" });
     }
@@ -257,6 +280,202 @@ export const distributorInput = z
     }
   });
 export type DistributorInput = z.infer<typeof distributorInput>;
+
+const personName = z
+  .union([trimmed(2, 80).regex(/^[\p{L} .'\-]+$/u, "v.badChars"), z.literal("")])
+  .optional()
+  .nullable()
+  .transform((v) => (v ? v : null));
+
+export const specifierInput = z
+  .object({
+    id: uuid,
+    country,
+    firm: installerName,
+    contactName: personName,
+    jobTitle: optionalText(80),
+    role: z.enum(SPECIFIER_ROLES).default("SECURITY_CONSULTANT"),
+    stage: z.enum(SPECIFIER_STAGES).default("IDENTIFIED"),
+    phone: optionalPhone,
+    email: optionalEmail,
+    website: optionalWebsite,
+    notes: optionalText(1000),
+    updatedAt: isoDate,
+  })
+  .superRefine((v, ctx) => {
+    if (v.phone && !isValidPhone(v.phone, v.country)) ctx.addIssue({ code: "custom", path: ["phone"], message: "v.phoneCountry" });
+  });
+export type SpecifierInput = z.infer<typeof specifierInput>;
+
+const STAGE_ORDER = ["DESIGN", "SPEC_IN", "TENDER", "BID", "AWARDED", "WON", "LOST"];
+
+export const projectInput = z
+  .object({
+    id: uuid,
+    country,
+    name: trimmed(3, 120).regex(TEXT_REGEX, "v.badChars"),
+    client: optionalText(120),
+    location: optionalArea,
+    source: z.enum(PROJECT_SOURCES).default("PRIVATE"),
+    tenderRef: z
+      .union([trimmed(2, 60).regex(/^[A-Za-z0-9 \/.\-_#()]+$/, "v.badChars"), z.literal("")])
+      .optional()
+      .nullable()
+      .transform((v) => (v ? v : null)),
+    tenderUrl: optionalWebsite,
+    closingDate: isoDate.optional().nullable(),
+    size: z.enum(PROJECT_SIZES).default("MEDIUM"),
+    // Estimated security value in US$, whole dollars, no negatives
+    estValueUsd: z
+      .number({ invalid_type_error: "v.number" })
+      .int("v.wholeNumber")
+      .min(0, "v.min:0")
+      .max(1_000_000_000, "v.max:1000000000")
+      .optional()
+      .nullable(),
+    stage: z.enum(PROJECT_STAGES).default("DESIGN"),
+    specifierId: uuid.optional().nullable(),
+    // Deal registration: one SI per project, buying through one of the distributors
+    siInstallerId: uuid.optional().nullable(),
+    distributorId: uuid.optional().nullable(),
+    handedOffAt: isoDate.optional().nullable(),
+    protectedUntil: isoDate.optional().nullable(),
+    lostReason: optionalText(300),
+    notes: optionalText(2000),
+    updatedAt: isoDate,
+  })
+  .superRefine((v, ctx) => {
+    if (v.handedOffAt && (!v.siInstallerId || !v.distributorId)) {
+      ctx.addIssue({ code: "custom", path: ["siInstallerId"], message: "v.handoffNeedsSiAndDistributor" });
+    }
+    if (v.protectedUntil && v.handedOffAt) {
+      const days = (new Date(v.protectedUntil).getTime() - new Date(v.handedOffAt).getTime()) / 86_400_000;
+      if (days < PROTECTION_DAYS.min - 1 || days > PROTECTION_DAYS.max + 1) {
+        ctx.addIssue({ code: "custom", path: ["protectedUntil"], message: `v.protectionRange:${PROTECTION_DAYS.max}` });
+      }
+    }
+    if (v.stage === "LOST" && !v.lostReason) ctx.addIssue({ code: "custom", path: ["lostReason"], message: "v.lostReasonRequired" });
+    if (v.source === "PUBLIC_TENDER" && STAGE_ORDER.indexOf(v.stage) >= STAGE_ORDER.indexOf("TENDER") && !v.tenderRef && !v.tenderUrl) {
+      ctx.addIssue({ code: "custom", path: ["tenderRef"], message: "v.tenderRefRequired" });
+    }
+  });
+export type ProjectInput = z.infer<typeof projectInput>;
+
+/* ------------------------------ Work hub ------------------------------ */
+export const ACTIVITY_TYPES = ["MEETING", "SITE_VISIT", "CALL", "FOLLOW_UP", "MESSAGE", "EMAIL", "TASK"] as const;
+export const ACTIVITY_STATUSES = ["OPEN", "DONE", "CANCELLED"] as const;
+export const REMIND_MINUTES = [0, 15, 30, 60, 1440] as const;
+
+export const KPI_METRICS = [
+  "INSTALLERS_ADDED",
+  "INSTALLERS_VERIFIED",
+  "MEETINGS",
+  "FOLLOW_UPS",
+  "TRAININGS_HELD",
+  "INSTALLERS_TRAINED",
+  "PROJECTS_ADDED",
+  "PROJECTS_SPECIFIED",
+  "PROJECTS_WON",
+  "VALUE_WON_USD",
+  "CUSTOM",
+] as const;
+export const KPI_PERIODS = ["MONTH", "QUARTER", "YEAR"] as const;
+/** "2027-03" (month), "2027-Q1" (quarter) or "2027" (year) */
+export const PERIOD_KEY_REGEX = /^20\d{2}(-(0[1-9]|1[0-2])|-Q[1-4])?$/;
+
+const optionalId = uuid.optional().nullable().transform((v) => v ?? null);
+
+export const activityInput = z
+  .object({
+    id: uuid,
+    country,
+    type: z.enum(ACTIVITY_TYPES),
+    title: trimmed(2, 120).regex(TEXT_REGEX, "v.badChars"),
+    startsAt: isoDate,
+    remindMinutes: z
+      .number({ invalid_type_error: "v.number" })
+      .refine((n) => (REMIND_MINUTES as readonly number[]).includes(n), "v.invalid")
+      .optional()
+      .nullable()
+      .transform((v) => v ?? null),
+    status: z.enum(ACTIVITY_STATUSES).default("OPEN"),
+    location: optionalText(200),
+    installerId: optionalId,
+    projectId: optionalId,
+    specifierId: optionalId,
+    waGroupId: optionalId,
+    /** WhatsApp or email text prepared in advance */
+    message: optionalText(1000),
+    notes: optionalText(1000),
+    outcome: optionalText(1000),
+    completedAt: isoDate.optional().nullable().transform((v) => v ?? null),
+    updatedAt: isoDate,
+  })
+  .superRefine((v, ctx) => {
+    if (v.type === "MESSAGE" && !v.message) ctx.addIssue({ code: "custom", path: ["message"], message: "v.messageRequired" });
+    if (v.status === "DONE" && !v.completedAt) ctx.addIssue({ code: "custom", path: ["completedAt"], message: "v.date" });
+    if (v.completedAt && new Date(v.completedAt).getTime() > Date.now() + 5 * 60_000) {
+      ctx.addIssue({ code: "custom", path: ["completedAt"], message: "v.notFuture" });
+    }
+  });
+export type ActivityInput = z.infer<typeof activityInput>;
+
+const wholeNumber = (min: number) =>
+  z
+    .number({ invalid_type_error: "v.number" })
+    .int("v.wholeNumber")
+    .min(min, `v.min:${min}`)
+    .max(1_000_000_000, "v.max:1000000000");
+
+export const kpiInput = z
+  .object({
+    id: uuid,
+    metric: z.enum(KPI_METRICS),
+    period: z.enum(KPI_PERIODS),
+    target: wholeNumber(1),
+    /** Only for CUSTOM: its name, and the figure typed in for one period */
+    name: optionalText(60),
+    manualValue: wholeNumber(0).optional().nullable().transform((v) => v ?? null),
+    manualPeriod: z.string().regex(PERIOD_KEY_REGEX, "v.invalid").optional().nullable().transform((v) => v ?? null),
+    updatedAt: isoDate,
+  })
+  .superRefine((v, ctx) => {
+    if (v.metric === "CUSTOM" && !v.name) ctx.addIssue({ code: "custom", path: ["name"], message: "v.nameRequired" });
+  });
+export type KpiInput = z.infer<typeof kpiInput>;
+
+/** A WhatsApp group shortcut: opens the group from its invite link */
+export const WA_INVITE_REGEX = /^https:\/\/chat\.whatsapp\.com\/(invite\/)?[A-Za-z0-9_-]{10,64}(\?[A-Za-z0-9_=&-]{0,60})?$/;
+export const waGroupInput = z.object({
+  id: uuid,
+  name: trimmed(2, 100).regex(TEXT_REGEX, "v.badChars"),
+  inviteUrl: z
+    .union([z.string().trim().regex(WA_INVITE_REGEX, "v.waInvite"), z.literal("")])
+    .optional()
+    .nullable()
+    .transform((v) => (v ? v : null)),
+  notes: optionalText(300),
+  updatedAt: isoDate,
+});
+export type WaGroupInput = z.infer<typeof waGroupInput>;
+
+const range = z
+  .object({ from: isoDate, to: isoDate })
+  .refine((r) => new Date(r.to) > new Date(r.from) && new Date(r.to).getTime() - new Date(r.from).getTime() <= 367 * 86_400_000, "v.date");
+/** The phone sends its own month / quarter / year boundaries, so they follow its time zone */
+export const kpiProgressInput = z.object({ MONTH: range, QUARTER: range, YEAR: range });
+
+export const TENDER_AGES = ["WEEK", "MONTH", "YEAR"] as const;
+export const tenderSearchInput = z.object({
+  country,
+  age: z.enum(TENDER_AGES).default("MONTH"),
+  /** Extra word(s) to narrow the search, e.g. "hospital" */
+  keyword: z
+    .union([trimmed(2, 60).regex(NAME_REGEX, "v.badChars"), z.literal("")])
+    .optional()
+    .nullable()
+    .transform((v) => (v ? v : null)),
+});
 
 export const keyword = trimmed(2, 60).regex(NAME_REGEX, "v.badChars");
 
