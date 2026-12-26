@@ -55,6 +55,11 @@ model User {
   name        String
   role        UserRole @default(MEMBER)
   active      Boolean  @default(true)
+  company     String?
+  /// Set while someone is waiting for an admin to approve them; cleared by the decision
+  requestedAt DateTime?
+  /// Where this person's daily report goes
+  reportEmails String[] @default([])
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 

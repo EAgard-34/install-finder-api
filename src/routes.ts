@@ -4,13 +4,13 @@ import { z } from "zod";
 import { env } from "./config/env";
 import { prisma } from "./lib/prisma";
 import { HttpError } from "./lib/errors";
-import { requireAdmin, requireAuth } from "./middleware/auth";
+import { accessStatus, requestAccess, requireAdmin, requireAuth } from "./middleware/auth";
 import { parse } from "./middleware/validate";
 import { PlacesService } from "./domains/places/PlacesService";
 import { SyncService, pushBody } from "./domains/sync/SyncService";
 import { KpiService } from "./domains/kpi/KpiService";
 import { TenderService } from "./domains/tenders/TenderService";
-import { kpiProgressInput, pageQuery, placesSearchInput, tenderSearchInput, userInput, uuid } from "./validation/rules";
+import { kpiProgressInput, pageQuery, placesSearchInput, registerInput, reportEmailsInput, tenderSearchInput, userInput, uuid } from "./validation/rules";
 
 export const router = Router();
 type Handler = (req: import("express").Request, res: import("express").Response) => Promise<unknown>;
@@ -19,11 +19,17 @@ const h = (fn: Handler) => (req: import("express").Request, res: import("express
 
 router.get("/health", (_req, res) => res.json({ ok: true }));
 
+/* ---- Joining: open to anyone with a login, and gives no access to data ---- */
+router.get("/access", h(async (req, res) => res.json({ status: await accessStatus(req) })));
+router.post("/register", h(async (req, res) => res.json({ status: await requestAccess(req, parse(registerInput, req.body)) })));
+
 router.use(requireAuth);
 
-router.get("/me", h(async (req, res) => {
-  const { id, email, name, role } = req.user!;
-  res.json({ id, email, name, role });
+const meView = ({ id, email, name, role, reportEmails }: NonNullable<import("express").Request["user"]>) => ({ id, email, name, role, reportEmails });
+router.get("/me", h(async (req, res) => res.json(meView(req.user!))));
+router.patch("/me", h(async (req, res) => {
+  const { reportEmails } = parse(reportEmailsInput, req.body);
+  res.json(meView(await prisma.user.update({ where: { id: req.user!.id }, data: { reportEmails } })));
 }));
 
 /* ---- Google Places search ----
@@ -93,19 +99,22 @@ router.get("/installers", h(async (req, res) => {
   res.json({ items, total, page: q.page, pageSize: q.pageSize });
 }));
 
-/* ---- Team members (admin only). Create the matching Firebase login in the console. ---- */
+/* ---- Team members (admin only) ---- */
+const memberView = { id: true, email: true, name: true, company: true, role: true, active: true, requestedAt: true } as const;
 router.get("/users", requireAdmin, h(async (_req, res) => {
-  res.json(await prisma.user.findMany({ orderBy: { name: "asc" }, select: { id: true, email: true, name: true, role: true, active: true } }));
+  res.json(await prisma.user.findMany({ orderBy: { name: "asc" }, select: memberView }));
 }));
 router.post("/users", requireAdmin, h(async (req, res) => {
   const input = parse(userInput, req.body);
   const exists = await prisma.user.findUnique({ where: { email: input.email } });
   if (exists) throw new HttpError(409, "That email is already on the team");
-  res.status(201).json(await prisma.user.create({ data: input }));
+  res.status(201).json(await prisma.user.create({ data: input, select: memberView }));
 }));
 router.patch("/users/:id", requireAdmin, h(async (req, res) => {
   const id = parse(uuid, req.params.id);
   const { active } = parse(z.object({ active: z.boolean() }), req.body);
   if (id === req.user!.id) throw new HttpError(400, "You can't deactivate yourself");
-  res.json(await prisma.user.update({ where: { id }, data: { active } }));
+  if (!(await prisma.user.findUnique({ where: { id } }))) throw new HttpError(404, "Member not found");
+  // Approving, declining and removing all settle a waiting request
+  res.json(await prisma.user.update({ where: { id }, data: { active, requestedAt: null }, select: memberView }));
 }));

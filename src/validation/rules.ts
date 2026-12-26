@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 import { COUNTRY_CODES, isValidPhone } from "./countries";
+import { PRODUCT_IDS } from "./products";
 
 export const BRANDS = [
   "Dahua",
@@ -281,7 +282,7 @@ export const distributorInput = z
   });
 export type DistributorInput = z.infer<typeof distributorInput>;
 
-const personName = z
+const optionalPersonName = z
   .union([trimmed(2, 80).regex(/^[\p{L} .'\-]+$/u, "v.badChars"), z.literal("")])
   .optional()
   .nullable()
@@ -292,7 +293,7 @@ export const specifierInput = z
     id: uuid,
     country,
     firm: installerName,
-    contactName: personName,
+    contactName: optionalPersonName,
     jobTitle: optionalText(80),
     role: z.enum(SPECIFIER_ROLES).default("SECURITY_CONSULTANT"),
     stage: z.enum(SPECIFIER_STAGES).default("IDENTIFIED"),
@@ -466,8 +467,11 @@ const range = z
 export const kpiProgressInput = z.object({ MONTH: range, QUARTER: range, YEAR: range });
 
 export const TENDER_AGES = ["WEEK", "MONTH", "YEAR"] as const;
+export const MAX_TENDER_TOPICS = 5;
 export const tenderSearchInput = z.object({
   country,
+  /** Product lines from the drop-down; none = all security equipment */
+  topics: z.array(z.enum(PRODUCT_IDS)).max(MAX_TENDER_TOPICS, `v.keywordsMax:${MAX_TENDER_TOPICS}`).default([]),
   age: z.enum(TENDER_AGES).default("MONTH"),
   /** Extra word(s) to narrow the search, e.g. "hospital" */
   keyword: z
@@ -504,8 +508,34 @@ export const pageQuery = z.object({
   dahuaPartner: z.enum(["true", "false"]).transform((v) => v === "true").optional(),
 });
 
+export const personName = trimmed(2, 80).regex(/^[\p{L} .'’\-]+$/u, "v.badChars");
 export const userInput = z.object({
   email,
-  name: trimmed(2, 80).regex(/^[\p{L} .'\-]+$/u, "v.badChars"),
+  name: personName,
   role: z.enum(["ADMIN", "MEMBER"]).default("MEMBER"),
+});
+
+/** Asking to join: an admin approves it before the person can see anything */
+export const registerInput = z.object({
+  name: personName,
+  company: z
+    .union([installerName, z.literal("")])
+    .optional()
+    .nullable()
+    .transform((v) => (v ? v : null)),
+});
+
+/** New passwords: 8-128 characters with at least one letter and one number */
+export const newPassword = z
+  .string()
+  .min(8, "v.tooShort:8")
+  .max(128, "v.tooLong:128")
+  .regex(/^(?=.*\p{L})(?=.*\d).*$/u, "v.password");
+
+export const MAX_REPORT_EMAILS = 5;
+export const reportEmailsInput = z.object({
+  reportEmails: z
+    .array(email)
+    .max(MAX_REPORT_EMAILS, `v.emailsMax:${MAX_REPORT_EMAILS}`)
+    .transform((list) => [...new Set(list)]),
 });
