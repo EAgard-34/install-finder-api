@@ -73,7 +73,7 @@ export const NAME_REGEX = /^[\p{L}\p{N} &.,'()\/\-]+$/u;
 export const TEXT_REGEX = /^[^<>\u0000-\u0008\u000B\u000C\u000E-\u001F]*$/;
 export const CHECKIN_CODE_REGEX = /^[A-HJ-NP-Z2-9]{8}$/;
 /** Company registration number: letters, digits, space, / - . (2-30 characters) */
-export const REG_NO_REGEX = /^[A-Za-z0-9][A-Za-z0-9 \/.\-]{1,29}$/;
+export const REG_NO_REGEX = /^[A-Za-z0-9][A-Za-z0-9 \/.\-()]{1,29}$/;
 /** Placeholders allowed in a promo message */
 export const PROMO_PLACEHOLDERS = ["{{name}}"] as const;
 const SOCIAL_HOSTS = ["facebook.com", "fb.com", "m.facebook.com", "instagram.com"];
@@ -139,6 +139,14 @@ export const optionalText = (max: number) =>
     .optional()
     .nullable()
     .transform((v) => (v ? v : null));
+
+/** Like optionalText, but left out stays left out, so an older copy of the app does not blank it */
+const keepText = (max: number) =>
+  z
+    .union([trimmed(1, max).regex(TEXT_REGEX, "v.badChars"), z.literal("")])
+    .nullable()
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v || null));
 
 /** Town / parish / district: free text so every country works */
 export const optionalArea = z
@@ -209,6 +217,9 @@ export const installerInput = z
     sourceUrls: z.array(httpUrl).max(5).optional(),
     researchedAt: isoDate.optional().nullable(),
     siSignedAt: isoDate.optional().nullable(),
+    /** Only counts when locked: otherwise the server picks the nearest distributor */
+    distributorId: uuid.optional().nullable(),
+    distributorLocked: z.boolean().optional(),
     updatedAt: isoDate,
   })
   .superRefine((v, ctx) => {
@@ -307,6 +318,9 @@ export const distributorInput = z
       .transform((v) => (v ? v : null)),
     whatsapp: optionalPhone,
     email: optionalEmail,
+    /** Used to find the installers nearest to it */
+    address: keepText(250),
+    area: keepText(60),
     notes: optionalText(500),
     updatedAt: isoDate,
   })
@@ -540,6 +554,8 @@ export const placesSearchInput = z
       .array(keyword)
       .min(1, "v.keywordsMin")
       .max(MAX_KEYWORDS_PER_SEARCH, `v.keywordsMax:${MAX_KEYWORDS_PER_SEARCH}`),
+    /** The person agreed to pay for searches past the free monthly ones */
+    allowPaid: z.boolean().default(false),
     pageToken: z.string().trim().max(1024).regex(/^[A-Za-z0-9_\-=]+$/, "v.invalid").optional(),
   })
   .refine((v) => !v.pageToken || v.keywords.length === 1, { message: "v.invalid", path: ["pageToken"] });
@@ -610,4 +626,14 @@ export const MAX_DOCS_PER_LEAD = 10;
 export const docUpload = z.object({
   kind: z.enum(DOC_KINDS),
   name: trimmed(1, 100).regex(/^[\p{L}\p{N} ._()\-]+$/u, "v.badChars"),
+});
+
+/** What was read from a registration document, after the person has checked it */
+export const registrationInput = z.object({
+  name: installerName,
+  regNo: z.string().trim().toUpperCase().regex(REG_NO_REGEX, "v.regNo"),
+  address: optionalText(250),
+  registeredOn: optionalText(40),
+  owner: contactPersonName,
+  email: optionalEmail,
 });

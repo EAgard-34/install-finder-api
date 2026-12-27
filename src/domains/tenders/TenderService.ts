@@ -5,7 +5,8 @@ import { HttpError } from "../../lib/errors";
 import { countryByCode, type SearchLang } from "../../validation/countries";
 import type { tenderSearchInput } from "../../validation/rules";
 import { tenderWords } from "../../validation/products";
-import { cleanText, isClosed, looksLikeTender, mentionsAny, scoreTender } from "./tenderText";
+import { SOURCES } from "./officialSources";
+import { cleanText, isBuilding, isClosed, looksLikeTender, mentionsAny, scoreTender } from "./tenderText";
 
 type Input = z.infer<typeof tenderSearchInput>;
 export type TenderHit = {
@@ -19,8 +20,12 @@ export type TenderHit = {
   buyer: string | null;
   /** Mentions the product lines picked, or any security equipment when none were */
   match: boolean;
+  /** A building or design job that will need security systems later */
+  building: boolean;
 };
 
+/** Where the World Bank writes a country differently */
+const WORLD_BANK_NAMES: Record<string, string> = { BS: "Bahamas, The", LC: "St. Lucia", VC: "St. Vincent and the Grenadines", KN: "St. Kitts and Nevis" };
 const DAYS = { WEEK: 7, MONTH: 31, YEAR: 365 } as const;
 const BRAVE_AGE = { WEEK: "pw", MONTH: "pm", YEAR: "py" } as const;
 
@@ -64,7 +69,7 @@ const isoOrNull = (v: unknown): string | null => {
 export class TenderService {
   async search(input: Input): Promise<{ items: TenderHit[]; webSearch: boolean; failed: string[] }> {
     const webSearch = Boolean(env.BRAVE_SEARCH_API_KEY);
-    const jobs: [string, Promise<TenderHit[]>][] = [["World Bank", this.worldBank(input)]];
+    const jobs: [string, Promise<TenderHit[]>][] = [["World Bank", this.worldBank(input)], ...SOURCES.filter((s) => !s.countries || s.countries.includes(input.country)).map((s): [string, Promise<TenderHit[]>] => [s.name, this.official(s, input)])];
     if (webSearch) jobs.push(["Web search", this.web(input)]);
 
     const results = await Promise.allSettled(jobs.map(([, job]) => job));
@@ -76,14 +81,24 @@ export class TenderService {
     const items = results
       .flatMap((r) => (r.status === "fulfilled" ? r.value : []))
       .filter((t) => !isClosed(t.closing) && !seen.has(t.url) && seen.add(t.url))
-      .sort((a, b) => Number(b.match) - Number(a.match) || (b.published ?? "").localeCompare(a.published ?? ""));
-    return { items: items.slice(0, 60), webSearch, failed };
+      .sort((a, b) => Number(b.match) - Number(a.match) || Number(b.building) - Number(a.building) || (a.closing ?? "9").localeCompare(b.closing ?? "9") || (b.published ?? "").localeCompare(a.published ?? ""));
+    return { items: items.slice(0, 200), webSearch, failed };
+  }
+
+  /** An official list: everything open, marked by what it is about */
+  private async official(source: (typeof SOURCES)[number], { country, keyword, topics }: Input): Promise<TenderHit[]> {
+    const matches = matcher(topics, country);
+    return (await source.load(country)).flatMap((r) => {
+      const text = `${r.title} ${r.snippet}`;
+      if (keyword && !mentionsAny(`${text} ${r.buyer ?? ""}`, [keyword])) return [];
+      return [{ ...r, match: matches(text), building: isBuilding(text) }];
+    });
   }
 
   /** World Bank procurement notices: a free, public, official API */
   private async worldBank({ country, age, keyword, topics }: Input): Promise<TenderHit[]> {
     const matches = matcher(topics, country);
-    const name = countryByCode(country)!.name.en;
+    const name = WORLD_BANK_NAMES[country] ?? countryByCode(country)!.name.en;
     const url = new URL("https://search.worldbank.org/api/v2/procnotices");
     url.search = new URLSearchParams({ format: "json", rows: "50", srt: "noticedate", order: "desc", project_ctry_name: name, ...(keyword ? { qterm: keyword } : {}) }).toString();
     const body = (await getJson(url)) as { procnotices?: Record<string, unknown>[] | Record<string, Record<string, unknown>> };
@@ -111,6 +126,7 @@ export class TenderService {
         reference: cleanText(n.bid_reference_no, 60).replace(/[^A-Za-z0-9 /.\-_#()]/g, "").trim() || null,
         buyer: cleanText(n.contact_organization, 120) || null,
         match: matches(`${title} ${text}`),
+        building: isBuilding(title),
       }];
     });
   }
@@ -152,6 +168,7 @@ export class TenderService {
           reference: null,
           buyer: null,
           match: matches(`${title} ${snippet}`),
+          building: isBuilding(`${title} ${snippet}`),
         }];
       });
     });

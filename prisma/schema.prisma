@@ -107,6 +107,14 @@ model Installer {
   researchedAt     DateTime?
   /// When this SI signed up with Dahua (counts towards the SI KPI)
   siSignedAt       DateTime?
+  /// Where it is, worked out from the address on the server
+  lat              Float?
+  lng              Float?
+  /// The address text last looked up, so it is only done again when it changes
+  geoKey           String?
+  /// Distributor that serves this company: the nearest one, unless locked to a chosen one
+  distributorId    String?
+  distributorLocked Boolean         @default(false)
   enrichmentStatus EnrichmentStatus @default(NONE)
   createdById      String?
   createdBy        User?            @relation("InstallerCreatedBy", fields: [createdById], references: [id])
@@ -124,6 +132,7 @@ model Installer {
   @@index([country])
   @@index([phone])
   @@index([status])
+  @@index([distributorId])
 }
 
 model TrainingSession {
@@ -211,6 +220,11 @@ model Distributor {
   /// E.164
   whatsapp        String?
   email           String?
+  address         String?
+  area            String?
+  lat             Float?
+  lng             Float?
+  geoKey          String?
   notes           String?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime
@@ -390,6 +404,16 @@ model TargetSearch {
   finishedAt DateTime?
 
   @@unique([country, segment, sector])
+}
+
+/// Paid look-ups counted per month (Pacific time, like Google's free allowance)
+model ApiUsage {
+  meter     String
+  month     String
+  count     Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@id([meter, month])
 }
 
 /// Every paid web search started, for the daily limit

@@ -2,38 +2,16 @@ import { randomUUID } from "crypto";
 import { inject, injectable } from "tsyringe";
 import type { Installer } from "@prisma/client";
 import type { z } from "zod";
-import { env } from "../../config/env";
 import { prisma } from "../../lib/prisma";
 import { HttpError } from "../../lib/errors";
+import { freeLeft, inCountry, searchCompanies, type PlaceResult } from "../../lib/google";
+import { assignCountry, matchLater, placeQuery } from "../distributors/match";
 import { classifyTier, detectBrands } from "../../lib/classify";
 import { EnrichmentQueue } from "../../jobs/enrichQueue";
 import { countryByCode, normalizePhone } from "../../validation/countries";
 import type { placesSearchInput } from "../../validation/rules";
 
-interface PlaceResult {
-  id: string;
-  displayName?: { text?: string };
-  formattedAddress?: string;
-  addressComponents?: { longText?: string; shortText?: string; types?: string[] }[];
-  nationalPhoneNumber?: string;
-  internationalPhoneNumber?: string;
-  websiteUri?: string;
-  types?: string[];
-}
-
 type SearchInput = z.infer<typeof placesSearchInput>;
-
-const FIELD_MASK = [
-  "places.id",
-  "places.displayName",
-  "places.formattedAddress",
-  "places.addressComponents",
-  "places.nationalPhoneNumber",
-  "places.internationalPhoneNumber",
-  "places.websiteUri",
-  "places.types",
-  "nextPageToken",
-].join(",");
 
 const SOCIAL = /(^|\.)(facebook\.com|fb\.com|instagram\.com)$/i;
 
@@ -50,49 +28,34 @@ export class PlacesService {
     const country = countryByCode(input.country)!;
     const where = input.area ? `${input.area}, ${country.name.en}` : country.name.en;
 
+    const free = await freeLeft();
+    if (!input.allowPaid && input.keywords.length > free) throw new HttpError(402, "Free Google searches used up", { free: [String(free)] });
+
     const byId = new Map<string, { installer: Installer; isNew: boolean }>();
     let nextPageToken: string | null = null;
 
     for (const keyword of input.keywords) {
-      const body = await this.textSearch(`${keyword} in ${where}`, country.code, input.pageToken);
+      const body = await searchCompanies(`${keyword} in ${where}`, country.code, input.pageToken);
       if (input.keywords.length === 1) nextPageToken = body.nextPageToken ?? null;
       for (const p of body.places ?? []) {
-        if (!this.inCountry(p, country.code)) continue;
+        if (!inCountry(p, country.code)) continue;
         const r = await this.upsertFromPlace(p, country.code, input.area ?? null, userId);
         const prev = byId.get(r.installer.id);
         byId.set(r.installer.id, { installer: r.installer, isNew: (prev?.isNew ?? false) || r.isNew });
       }
     }
 
+    if (byId.size) {
+      await assignCountry(country.code);
+      matchLater([country.code]);
+      for (const row of await prisma.installer.findMany({ where: { id: { in: [...byId.keys()] } } })) byId.get(row.id)!.installer = row;
+    }
     const results = [...byId.values()];
     return {
       installers: results.map((r) => ({ ...r.installer, isNew: r.isNew })),
       newCount: results.filter((r) => r.isNew).length,
       nextPageToken,
     };
-  }
-
-  private async textSearch(textQuery: string, regionCode: string, pageToken?: string) {
-    const res = await fetch("https://places.googleapis.com/v1/places:searchText", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": env.GOOGLE_PLACES_API_KEY,
-        "X-Goog-FieldMask": FIELD_MASK,
-      },
-      body: JSON.stringify({ textQuery, regionCode, pageSize: 20, ...(pageToken ? { pageToken } : {}) }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) {
-      console.error("Places error", res.status, await res.text().catch(() => ""));
-      throw new HttpError(502, "Google search failed, try again shortly");
-    }
-    return (await res.json()) as { places?: PlaceResult[]; nextPageToken?: string };
-  }
-
-  private inCountry(p: PlaceResult, code: string) {
-    const c = p.addressComponents?.find((a) => a.types?.includes("country"));
-    return c?.shortText?.toUpperCase() === code;
   }
 
   private async upsertFromPlace(p: PlaceResult, country: string, area: string | null, userId: string) {
@@ -128,8 +91,13 @@ export class PlacesService {
 
     const locality = p.addressComponents?.find((a) => a.types?.includes("locality"))?.longText?.slice(0, 60) ?? null;
     const text = `${name} ${(p.types ?? []).join(" ")}`;
+    const at = p.location;
     const installer = await prisma.installer.create({
       data: {
+        lat: at?.latitude ?? null,
+        lng: at?.longitude ?? null,
+        // Same text the address look-up would use, so it isn't looked up again
+        geoKey: at && p.formattedAddress ? placeQuery([p.formattedAddress.slice(0, 250)], country) : null,
         id: randomUUID(),
         country,
         name,

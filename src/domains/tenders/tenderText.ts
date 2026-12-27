@@ -29,6 +29,11 @@ export function scoreTender(text: string): number {
   return hits === 0 || (GUARDS.test(text) && hits < 2) ? 0 : hits;
 }
 
+const WORK = /\b(construct\w*|build|building|erect\w*|design\w*|refurbish\w*|renovat\w*|rehabilitat\w*|upgrad\w*|expansion|extension|supervision|epc|construcci[oó]n|construir|dise[ñn]o|remodelaci[oó]n|rehabilitaci[oó]n|construire|travaux|conception|r[eé]novation|bouw\w*|ontwerp|renovatie)\b/i;
+const SITE = /\b(hospitals?|clinics?|health (centre|center|facilit\w+)s?|schools?|universit\w+|colleges?|campus\w*|tvet|airports?|air traffic|terminals?|ports?|harbou?rs?|wharf|police|fire stations?|prisons?|correctional|courts?|ministr\w+|offices?|headquarters|hotels?|stadiums?|sport\w*|malls?|markets?|warehouses?|data cent(re|er)s?|buildings?|housing|facilit\w+|laborator\w+|embass\w+|librar\w+|hospital(es)?|escuelas?|edificios?|aeropuertos?|puertos?|c[aá]rcel|h[oô]pita\w+|[eé]coles?|lyc[eé]es?|b[aâ]timents?|a[eé]roports?|ziekenhuis|gebouw\w*|scholen|luchthaven)\b/i;
+/** Building or designing a site that will need cameras and access control */
+export const isBuilding = (text: string) => WORK.test(text) && SITE.test(text);
+
 /** Closed = the closing day is over (no time zone is given, so the whole day counts as open) */
 export const isClosed = (iso: string | null, now = Date.now()) => iso !== null && new Date(iso).getTime() + 86_400_000 < now;
 

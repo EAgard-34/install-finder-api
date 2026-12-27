@@ -2,6 +2,7 @@ import { inject, injectable } from "tsyringe";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../../lib/prisma";
+import { assignCountry, matchLater } from "../distributors/match";
 import { EnrichmentQueue } from "../../jobs/enrichQueue";
 import {
   activityInput,
@@ -57,9 +58,15 @@ export class SyncService {
 
   async push(body: PushBody, userId: string): Promise<Outcome[]> {
     const out: Outcome[] = [];
+    const touched = new Set<string>(); // countries where a company or distributor changed
     for (const change of body.changes) {
       try {
-        out.push(await this.apply(change, userId));
+        const outcome = await this.apply(change, userId);
+        out.push(outcome);
+        if (outcome.result === "applied" && (change.entity === "installer" || change.entity === "distributor")) {
+          const row = await (change.entity === "installer" ? prisma.installer : (prisma.distributor as unknown as typeof prisma.installer)).findUnique({ where: { id: change.id }, select: { country: true } });
+          if (row) touched.add(row.country);
+        }
       } catch (e) {
         if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
           out.push({ id: change.id, result: "rejected", error: "duplicate" });
@@ -71,6 +78,9 @@ export class SyncService {
         }
       }
     }
+    // At once with what is known, then again when the addresses have been looked up
+    for (const c of touched) await assignCountry(c).catch((e) => console.error("Distributor match:", c, e));
+    if (touched.size) matchLater(touched);
     return out;
   }
 
@@ -113,7 +123,7 @@ export class SyncService {
       case "installer": {
         const parsed = installerInput.safeParse(raw);
         if (!parsed.success) return rejected(change.id, parsed.error);
-        const { id, updatedAt, businessVerifiedAt, researchedAt, siSignedAt, ...rest } = parsed.data;
+        const { id, updatedAt, businessVerifiedAt, researchedAt, siSignedAt, distributorId, distributorLocked, ...rest } = parsed.data;
         // Left out (older app) = leave as it is; null = clear it
         const keepOrDate = (v?: string | null) => (v === undefined ? undefined : v ? new Date(v) : null);
         const data = {
@@ -121,6 +131,8 @@ export class SyncService {
           businessVerifiedAt: businessVerifiedAt ? new Date(businessVerifiedAt) : null,
           researchedAt: keepOrDate(researchedAt),
           siSignedAt: keepOrDate(siSignedAt),
+          // The phone may only choose a distributor by locking it; the nearest one is worked out here
+          ...(distributorLocked === undefined ? {} : distributorLocked && distributorId ? { distributorId, distributorLocked: true } : { distributorLocked: false }),
         };
         const isNewWithSite = !existing && !!data.website;
         await prisma.installer.upsert({

@@ -12,7 +12,10 @@ import { KpiService } from "./domains/kpi/KpiService";
 import { TenderService } from "./domains/tenders/TenderService";
 import { TargetService } from "./domains/targets/TargetService";
 import { DocumentService } from "./domains/documents/DocumentService";
-import { DOC_TYPES, MAX_DOC_BYTES, docUpload, kpiProgressInput, pageQuery, placesSearchInput, registerInput, reportEmailsInput, targetSearchInput, tenderSearchInput, userInput, uuid } from "./validation/rules";
+import { getWebTenders, startWebTenders } from "./domains/tenders/webTenders";
+import { readRegistration } from "./domains/registration/readRegistration";
+import { usageView } from "./lib/usage";
+import { country as countryRule, DOC_TYPES, MAX_DOC_BYTES, docUpload, kpiProgressInput, pageQuery, placesSearchInput, registerInput, reportEmailsInput, targetSearchInput, tenderSearchInput, userInput, uuid } from "./validation/rules";
 
 export const router = Router();
 type Handler = (req: import("express").Request, res: import("express").Response) => Promise<unknown>;
@@ -39,7 +42,7 @@ router.patch("/me", h(async (req, res) => {
  * (Kept in memory: fine for one API instance; move to Redis if you run several.)
  */
 const searchBudget = new Map<string, { windowStart: number; used: number }>();
-function takeSearchBudget(kind: "places" | "tenders", user: string, cost: number, limit: number) {
+function takeSearchBudget(kind: "places" | "tenders" | "documents", user: string, cost: number, limit: number) {
   const userId = `${kind}:${user}`;
   const now = Date.now();
   const b = searchBudget.get(userId);
@@ -62,7 +65,21 @@ router.post("/places/search", h(async (req, res) => {
 router.post("/tenders/search", h(async (req, res) => {
   const input = parse(tenderSearchInput, req.body);
   takeSearchBudget("tenders", req.user!.id, 1, env.TENDER_SEARCH_LIMIT_PER_HOUR);
-  res.json(await container.resolve(TenderService).search(input));
+  // Official lists answer now; the wider web search runs on, and the app asks for it by its id
+  const web = env.ANTHROPIC_API_KEY
+    ? await startWebTenders(input, req.user!.id).catch((e) => {
+        if (e instanceof HttpError && e.status === 429) return { id: null, status: "FAILED", items: [], finishedAt: null, error: "limit", detail: null };
+        throw e;
+      })
+    : null;
+  const official = await container.resolve(TenderService).search(input).catch((e) => {
+    if (!web) throw e;
+    return { items: [], webSearch: false, failed: ["Official sources"] };
+  });
+  res.json({ ...official, web });
+}));
+router.get("/tenders/search/:id", h(async (req, res) => {
+  res.json(await getWebTenders(parse(uuid, req.params.id)));
 }));
 
 /* ---- Target search: top companies, government, construction, consultants, private sites ---- */
@@ -71,6 +88,16 @@ router.post("/targets/search", h(async (req, res) => {
 }));
 router.get("/targets/search/:id", h(async (req, res) => {
   res.json(await container.resolve(TargetService).get(parse(uuid, req.params.id)));
+}));
+
+/* ---- Paid look-ups used this month ---- */
+router.get("/usage", h(async (_req, res) => res.json(await usageView())));
+
+/* ---- Read a registration certificate: returns the details, saves nothing ---- */
+router.post("/registration/read", raw({ type: [...DOC_TYPES], limit: MAX_DOC_BYTES }), h(async (req, res) => {
+  const { country } = parse(z.object({ country: countryRule }), req.query);
+  takeSearchBudget("documents", req.user!.id, 1, 60);
+  res.json(await readRegistration(req.body, country));
 }));
 
 /* ---- Company documents (registration certificate etc.) ---- */

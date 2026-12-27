@@ -6,6 +6,7 @@ import { env, metaEnabled } from "./config/env";
 import { router } from "./routes";
 import { metaWebhook } from "./domains/meta/metaWebhook";
 import { ensureFirstAdmin } from "./lib/firstAdmin";
+import { matchAll } from "./domains/distributors/match";
 import { errorHandler } from "./middleware/error";
 
 const app = express();
@@ -30,6 +31,7 @@ app.use(errorHandler);
 
 app.listen(env.PORT, () => {
   ensureFirstAdmin().catch((e) => console.error("First admin:", e));
+  matchAll().catch((e) => console.error("Distributor match:", e));
   console.log(`Installer Finder API on :${env.PORT}`);
   console.log(metaEnabled ? "Facebook lead ads webhook: on" : "Facebook lead ads webhook: off (META_* not set)");
   console.log(env.ANTHROPIC_API_KEY ? "Target search: on" : "Target search: off (ANTHROPIC_API_KEY not set)");
