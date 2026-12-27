@@ -115,6 +115,14 @@ model Installer {
   /// Distributor that serves this company: the nearest one, unless locked to a chosen one
   distributorId    String?
   distributorLocked Boolean         @default(false)
+  /// "Target SI" badge, given by hand
+  siTargetAt       DateTime?
+  /// How far the talks are: NEW, CONTACTED ... WON, LOST
+  stage            String?
+  /// Meeting sheet: figures and points (validation/rules.ts companyProfile)
+  profile          Json?
+  /// End user passed on to this installer
+  handedToId       String?
   enrichmentStatus EnrichmentStatus @default(NONE)
   createdById      String?
   createdBy        User?            @relation("InstallerCreatedBy", fields: [createdById], references: [id])

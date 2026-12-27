@@ -3,20 +3,26 @@
  * The mobile app has an identical copy at mobile/src/validation/targets.ts - keep the two in step.
  * `ask` tells the web search what counts; `limit` is the most results per search.
  */
+import { BUSINESS_TYPES, type BusinessType } from "./businesses";
+
 type Text3 = { en: string; es: string; fr: string };
 
 export const CONTACT_ROLES = ["OWNER", "MANAGER", "ENGINEER", "CONSULTANT", "MINISTER", "PERMANENT_SECRETARY", "PROCUREMENT_OFFICER", "SECURITY_MANAGER", "OTHER"] as const;
 export type ContactRole = (typeof CONTACT_ROLES)[number];
 
-export const SEGMENTS = ["INSTALLER", "TOP_SI", "GOVERNMENT", "CONSTRUCTION_MAJOR", "CONSTRUCTION_SMALL", "SECURITY_CONSULTANT", "PROJECT_MANAGEMENT", "QUANTITY_SURVEYOR", "PRIVATE"] as const;
+export const SEGMENTS = ["INSTALLER", "TOP_SI", "GOVERNMENT", "CONSTRUCTION_MAJOR", "CONSTRUCTION_SMALL", "SECURITY_CONSULTANT", "PROJECT_MANAGEMENT", "QUANTITY_SURVEYOR", "PRIVATE", "END_USER"] as const;
 export type Segment = (typeof SEGMENTS)[number];
+/** What a person can pick. TOP_SI is only kept so older saved leads still open: a top SI is now an installer with the SI badge. */
+export const OPEN_SEGMENTS: readonly Segment[] = SEGMENTS.filter((s) => s !== "TOP_SI");
+/** Kinds found by the organisation search */
+export const SEARCH_SEGMENTS: readonly Segment[] = OPEN_SEGMENTS.filter((s) => s !== "INSTALLER" && s !== "END_USER");
 /** Security companies: the only ones that get trainings, promos, SI hand-offs and distributor lists */
 export const SECURITY_SEGMENTS: readonly Segment[] = ["INSTALLER", "TOP_SI"];
 
-type SegmentInfo = { label: Text3; roles: readonly ContactRole[]; limit: number; sectors: "GOV" | "PRIVATE" | null; ask: string };
+type SegmentInfo = { label: Text3; roles: readonly ContactRole[]; limit: number; sectors: "GOV" | "PRIVATE" | "BUSINESS" | null; ask: string };
 export const SEGMENT_INFO: Record<Segment, SegmentInfo> = {
   INSTALLER: {
-    label: { en: "Small and medium installers", es: "Instaladores pequeños y medianos", fr: "Petits et moyens installateurs" },
+    label: { en: "Installers and SIs", es: "Instaladores e integradores", fr: "Installateurs et intégrateurs" },
     roles: [],
     limit: 0,
     sectors: null,
@@ -78,6 +84,13 @@ export const SEGMENT_INFO: Record<Segment, SegmentInfo> = {
     sectors: "PRIVATE",
     ask: "the largest privately owned sites and groups of this type, big enough to need 100 cameras or more. For OWNER give the owner, chief executive or general manager",
   },
+  END_USER: {
+    label: { en: "End users (businesses)", es: "Usuarios finales (negocios)", fr: "Utilisateurs finaux (entreprises)" },
+    roles: [],
+    limit: 0,
+    sectors: "BUSINESS",
+    ask: "ordinary businesses",
+  },
 };
 
 export const GOV_SECTORS = [
@@ -114,12 +127,12 @@ export const PRIVATE_SECTORS = [
   { id: "LOGISTICS", label: { en: "Private ports and logistics", es: "Puertos privados y logística", fr: "Ports privés et logistique" } },
 ] as const;
 
-export type Sector = (typeof GOV_SECTORS)[number]["id"] | (typeof PRIVATE_SECTORS)[number]["id"];
-export const SECTORS = [...GOV_SECTORS, ...PRIVATE_SECTORS].map((s) => s.id) as [Sector, ...Sector[]];
+export type Sector = (typeof GOV_SECTORS)[number]["id"] | (typeof PRIVATE_SECTORS)[number]["id"] | BusinessType;
+export const SECTORS = [...GOV_SECTORS, ...PRIVATE_SECTORS, ...BUSINESS_TYPES].map((s) => s.id) as [Sector, ...Sector[]];
 
 export const sectorsFor = (segment: Segment): readonly { id: Sector; label: Text3 }[] => {
   const kind = SEGMENT_INFO[segment].sectors;
-  return kind === "GOV" ? GOV_SECTORS : kind === "PRIVATE" ? PRIVATE_SECTORS : [];
+  return kind === "GOV" ? GOV_SECTORS : kind === "PRIVATE" ? PRIVATE_SECTORS : kind === "BUSINESS" ? BUSINESS_TYPES : [];
 };
 
 const pick = (t: Text3, lang: string) => t[(["en", "es", "fr"].includes(lang) ? lang : "en") as keyof Text3];
@@ -128,6 +141,6 @@ export const segmentLabel = (id: string, lang: string): string => {
   return s ? pick(s.label, lang) : id;
 };
 export const sectorLabel = (id: string | null | undefined, lang: string): string => {
-  const s = [...GOV_SECTORS, ...PRIVATE_SECTORS].find((x) => x.id === id);
+  const s = [...GOV_SECTORS, ...PRIVATE_SECTORS, ...BUSINESS_TYPES].find((x) => x.id === id);
   return s ? pick(s.label, lang) : "";
 };

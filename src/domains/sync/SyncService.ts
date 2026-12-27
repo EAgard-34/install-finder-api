@@ -123,7 +123,7 @@ export class SyncService {
       case "installer": {
         const parsed = installerInput.safeParse(raw);
         if (!parsed.success) return rejected(change.id, parsed.error);
-        const { id, updatedAt, businessVerifiedAt, researchedAt, siSignedAt, distributorId, distributorLocked, ...rest } = parsed.data;
+        const { id, updatedAt, businessVerifiedAt, researchedAt, siSignedAt, distributorId, distributorLocked, siTargetAt, profile, segment, ...rest } = parsed.data;
         // Left out (older app) = leave as it is; null = clear it
         const keepOrDate = (v?: string | null) => (v === undefined ? undefined : v ? new Date(v) : null);
         const data = {
@@ -131,6 +131,10 @@ export class SyncService {
           businessVerifiedAt: businessVerifiedAt ? new Date(businessVerifiedAt) : null,
           researchedAt: keepOrDate(researchedAt),
           siSignedAt: keepOrDate(siSignedAt),
+          // "Top 30" from an older app = an installer with the SI badge
+          segment: segment === "TOP_SI" ? "INSTALLER" : segment,
+          siTargetAt: segment === "TOP_SI" ? new Date(updatedAt) : keepOrDate(siTargetAt),
+          profile: profile === null ? Prisma.DbNull : profile,
           // The phone may only choose a distributor by locking it; the nearest one is worked out here
           ...(distributorLocked === undefined ? {} : distributorLocked && distributorId ? { distributorId, distributorLocked: true } : { distributorLocked: false }),
         };

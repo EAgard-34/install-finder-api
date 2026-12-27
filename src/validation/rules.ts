@@ -8,6 +8,8 @@ import { z } from "zod";
 import { COUNTRY_CODES, isValidPhone } from "./countries";
 import { PRODUCT_IDS } from "./products";
 import { CONTACT_ROLES, SECTORS, SEGMENTS, sectorsFor } from "./targets";
+import { BUSINESS_IDS } from "./businesses";
+import { regionByName } from "./regions";
 
 export const BRANDS = [
   "Dahua",
@@ -182,6 +184,41 @@ export const contactInput = z
   .refine((c) => c.name || c.email || c.phone, { message: "v.contactEmpty", path: ["name"] });
 export type Contact = z.infer<typeof contactInput>;
 
+/* ---- Meeting sheet of a company: figures from its returns, and the points to make ---- */
+export const STAGES = ["NEW", "CONTACTED", "INTERESTED", "MEETING", "PROPOSAL", "WON", "LOST"] as const;
+export const MAX_POINTS = 12;
+export const point = trimmed(3, 300).regex(TEXT_REGEX, "v.badChars");
+const points = z.array(point).max(MAX_POINTS, `v.max:${MAX_POINTS}`).default([]);
+/** Whole amounts of money. Only a profit can be negative (a loss). */
+const money = (min: number) => z.number({ invalid_type_error: "v.number" }).int("v.wholeNumber").min(min, `v.min:${min}`).max(1e12, "v.max:1000000000000").nullable().default(null);
+/** A real calendar day, not in the future */
+export const pastDay = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "v.date")
+  .refine((v) => { const d = new Date(`${v}T00:00:00Z`); return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(v) && v >= "1800-01-01"; }, "v.date")
+  .refine((v) => new Date(`${v}T00:00:00Z`).getTime() <= Date.now(), "v.notFuture");
+const day = z.union([pastDay, z.literal("")]).nullable().default(null).transform((v) => v || null);
+export const companyProfile = z.object({
+  registeredOn: day,
+  companyType: optionalText(80),
+  /** From the latest annual return or accounts */
+  year: z.number({ invalid_type_error: "v.number" }).int("v.wholeNumber").min(1980, "v.min:1980").max(2100, "v.max:2100").nullable().default(null),
+  currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, "v.currency").nullable().default(null),
+  revenue: money(0),
+  profit: money(-1e12),
+  assets: money(0),
+  employees: z.number({ invalid_type_error: "v.number" }).int("v.wholeNumber").min(0, "v.min:0").max(100_000, "v.max:100000").nullable().default(null),
+  overview: optionalText(800),
+  strengths: points,
+  reasons: points,
+  questions: points,
+  watch: points,
+  meetingNotes: optionalText(2000),
+  /** When Claude last prepared the points */
+  briefAt: isoDate.nullable().default(null),
+});
+export type CompanyProfile = z.infer<typeof companyProfile>;
+
 export const installerInput = z
   .object({
     id: uuid,
@@ -220,6 +257,14 @@ export const installerInput = z
     /** Only counts when locked: otherwise the server picks the nearest distributor */
     distributorId: uuid.optional().nullable(),
     distributorLocked: z.boolean().optional(),
+    /** The "target SI" badge: when it was given */
+    siTargetAt: isoDate.optional().nullable(),
+    /** How far the talks are (end users and target SIs) */
+    stage: z.enum(STAGES).optional().nullable(),
+    /** What the person needs to know before a meeting */
+    profile: companyProfile.optional().nullable(),
+    /** End user passed on to this installer */
+    handedToId: uuid.optional().nullable(),
     updatedAt: isoDate,
   })
   .superRefine((v, ctx) => {
@@ -608,7 +653,7 @@ export const reportEmailsInput = z.object({
 export const targetSearchInput = z
   .object({
     country,
-    segment: z.enum(SEGMENTS).refine((s) => s !== "INSTALLER", "v.invalid"),
+    segment: z.enum(SEGMENTS).refine((s) => s !== "INSTALLER" && s !== "END_USER", "v.invalid"),
     sector: z.enum(SECTORS).optional().nullable().transform((v) => v ?? null),
     /** true = search the web again even if there is a recent saved result */
     refresh: z.boolean().default(false),
@@ -618,7 +663,7 @@ export const targetSearchInput = z
     if (allowed.length ? !allowed.some((s) => s.id === v.sector) : v.sector !== null) ctx.addIssue({ code: "custom", path: ["sector"], message: "v.sector" });
   });
 
-export const DOC_KINDS = ["REGISTRATION", "TAX", "INSURANCE", "OTHER"] as const;
+export const DOC_KINDS = ["REGISTRATION", "ACCOUNTS", "TAX", "INSURANCE", "OTHER"] as const;
 export const DOC_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp"] as const;
 export const MAX_DOC_BYTES = 10 * 1024 * 1024;
 export const MAX_DOCS_PER_LEAD = 10;
@@ -633,7 +678,28 @@ export const registrationInput = z.object({
   name: installerName,
   regNo: z.string().trim().toUpperCase().regex(REG_NO_REGEX, "v.regNo"),
   address: optionalText(250),
-  registeredOn: optionalText(40),
+  registeredOn: day,
   owner: contactPersonName,
   email: optionalEmail,
 });
+
+/** Annual return or accounts, after the person has checked the figures */
+export const accountsInput = companyProfile.pick({ year: true, currency: true, revenue: true, profit: true, assets: true, employees: true }).extend({ year: z.number({ invalid_type_error: "v.number" }).int("v.wholeNumber").min(1980, "v.min:1980").max(2100, "v.max:2100") });
+
+/* ---- End users by area ---- */
+export const MAX_TYPES_PER_SCAN = 8;
+/** One Google search per type of business and town */
+export const MAX_SEARCHES_PER_SCAN = 60;
+const place = { country, region: z.string().max(60), town: z.string().max(60).nullable().default(null) };
+const realPlace = (v: { country: string; region: string; town: string | null }, ctx: z.RefinementCtx) => {
+  const r = regionByName(v.country, v.region);
+  if (!r) ctx.addIssue({ code: "custom", path: ["region"], message: "v.invalid" });
+  else if (v.town && !r.towns.includes(v.town)) ctx.addIssue({ code: "custom", path: ["town"], message: "v.invalid" });
+};
+export const businessSearchInput = z
+  .object({ ...place, types: z.array(z.enum(BUSINESS_IDS)).min(1, "v.required").max(MAX_TYPES_PER_SCAN, `v.max:${MAX_TYPES_PER_SCAN}`), allowPaid: z.boolean().default(false) })
+  .superRefine((v, ctx) => {
+    realPlace(v, ctx);
+    if (new Set(v.types).size * (v.town ? 1 : regionByName(v.country, v.region)?.towns.length ?? 0) > MAX_SEARCHES_PER_SCAN) ctx.addIssue({ code: "custom", path: ["types"], message: `v.max:${MAX_SEARCHES_PER_SCAN}` });
+  });
+export const areaPlanInput = z.object({ ...place, refresh: z.boolean().default(false) }).superRefine(realPlace);

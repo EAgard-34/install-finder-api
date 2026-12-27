@@ -12,10 +12,11 @@ export interface PlaceResult {
   internationalPhoneNumber?: string;
   websiteUri?: string;
   types?: string[];
+  businessStatus?: string;
 }
 
 /** Asking for a phone or website puts a search in Google's "Enterprise" price group (1,000 free a month) */
-const COMPANY_FIELDS = ["id", "displayName", "formattedAddress", "addressComponents", "location", "nationalPhoneNumber", "internationalPhoneNumber", "websiteUri", "types"];
+const COMPANY_FIELDS = ["id", "displayName", "formattedAddress", "addressComponents", "location", "nationalPhoneNumber", "internationalPhoneNumber", "websiteUri", "types", "businessStatus"];
 /** Only where something is: "Pro" price group, with its own 5,000 free a month */
 const PLACE_FIELDS = ["id", "addressComponents", "location"];
 const FREE_PLACE_LOOKUPS = 5000;

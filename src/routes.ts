@@ -13,9 +13,10 @@ import { TenderService } from "./domains/tenders/TenderService";
 import { TargetService } from "./domains/targets/TargetService";
 import { DocumentService } from "./domains/documents/DocumentService";
 import { getWebTenders, startWebTenders } from "./domains/tenders/webTenders";
-import { readRegistration } from "./domains/registration/readRegistration";
+import { getAdvice, startAreaPlan, startBrief } from "./domains/advice/advice";
+import { readAccounts, readRegistration } from "./domains/registration/readRegistration";
 import { usageView } from "./lib/usage";
-import { country as countryRule, DOC_TYPES, MAX_DOC_BYTES, docUpload, kpiProgressInput, pageQuery, placesSearchInput, registerInput, reportEmailsInput, targetSearchInput, tenderSearchInput, userInput, uuid } from "./validation/rules";
+import { areaPlanInput, businessSearchInput, country as countryRule, DOC_TYPES, MAX_DOC_BYTES, docUpload, kpiProgressInput, pageQuery, placesSearchInput, registerInput, reportEmailsInput, targetSearchInput, tenderSearchInput, userInput, uuid } from "./validation/rules";
 
 export const router = Router();
 type Handler = (req: import("express").Request, res: import("express").Response) => Promise<unknown>;
@@ -42,7 +43,7 @@ router.patch("/me", h(async (req, res) => {
  * (Kept in memory: fine for one API instance; move to Redis if you run several.)
  */
 const searchBudget = new Map<string, { windowStart: number; used: number }>();
-function takeSearchBudget(kind: "places" | "tenders" | "documents", user: string, cost: number, limit: number) {
+function takeSearchBudget(kind: "places" | "tenders" | "documents" | "businesses", user: string, cost: number, limit: number) {
   const userId = `${kind}:${user}`;
   const now = Date.now();
   const b = searchBudget.get(userId);
@@ -60,6 +61,18 @@ router.post("/places/search", h(async (req, res) => {
   const result = await container.resolve(PlacesService).search(input, req.user!.id);
   res.json(result);
 }));
+
+/* ---- End users: businesses of the chosen types in one town or region ---- */
+router.post("/businesses/search", h(async (req, res) => {
+  const input = parse(businessSearchInput, req.body);
+  takeSearchBudget("businesses", req.user!.id, 1, 30);
+  res.json(await container.resolve(PlacesService).searchBusinesses(input, req.user!.id));
+}));
+
+/* ---- Prepared by Claude in the background: plan for an area, meeting points for a company ---- */
+router.post("/plans/area", h(async (req, res) => res.json(await startAreaPlan(parse(areaPlanInput, req.body), req.user!.id))));
+router.post("/leads/:id/brief", h(async (req, res) => res.json(await startBrief(parse(uuid, req.params.id), req.user!.id))));
+router.get("/advice/:id", h(async (req, res) => res.json(await getAdvice(parse(uuid, req.params.id)))));
 
 /* ---- Tenders: searched live and not stored; the person saves the ones they want as projects ---- */
 router.post("/tenders/search", h(async (req, res) => {
@@ -94,6 +107,11 @@ router.get("/targets/search/:id", h(async (req, res) => {
 router.get("/usage", h(async (_req, res) => res.json(await usageView())));
 
 /* ---- Read a registration certificate: returns the details, saves nothing ---- */
+router.post("/accounts/read", raw({ type: [...DOC_TYPES], limit: MAX_DOC_BYTES }), h(async (req, res) => {
+  const { country } = parse(z.object({ country: countryRule }), req.query);
+  takeSearchBudget("documents", req.user!.id, 1, 60);
+  res.json(await readAccounts(req.body, country));
+}));
 router.post("/registration/read", raw({ type: [...DOC_TYPES], limit: MAX_DOC_BYTES }), h(async (req, res) => {
   const { country } = parse(z.object({ country: countryRule }), req.query);
   takeSearchBudget("documents", req.user!.id, 1, 60);

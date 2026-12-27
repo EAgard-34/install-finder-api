@@ -9,7 +9,9 @@ import { assignCountry, matchLater, placeQuery } from "../distributors/match";
 import { classifyTier, detectBrands } from "../../lib/classify";
 import { EnrichmentQueue } from "../../jobs/enrichQueue";
 import { countryByCode, normalizePhone } from "../../validation/countries";
-import type { placesSearchInput } from "../../validation/rules";
+import type { businessSearchInput, placesSearchInput } from "../../validation/rules";
+import { businessTerm, type BusinessType } from "../../validation/businesses";
+import { regionByName, townsOf } from "../../validation/regions";
 
 type SearchInput = z.infer<typeof placesSearchInput>;
 
@@ -58,7 +60,53 @@ export class PlacesService {
     };
   }
 
-  private async upsertFromPlace(p: PlaceResult, country: string, area: string | null, userId: string) {
+  /**
+   * End users: every chosen type of business in one town, or in each town of a region.
+   * One Google search per type and town. New businesses are saved as END_USER leads.
+   */
+  async searchBusinesses(input: z.infer<typeof businessSearchInput>, userId: string) {
+    const country = countryByCode(input.country)!;
+    const towns = input.town ? [input.town] : regionByName(input.country, input.region)!.towns;
+    const jobs = towns.flatMap((town) => [...new Set(input.types)].map((type) => ({ town, type })));
+    const free = await freeLeft();
+    if (!input.allowPaid && jobs.length > free) throw new HttpError(402, "Free Google searches used up", { free: [String(free)] });
+
+    // Ask Google a few at a time, then save one by one so the same place is never added twice
+    const answers: { town: string; type: BusinessType; places: PlaceResult[] }[] = [];
+    let failed = 0;
+    const queue = [...jobs];
+    await Promise.all(
+      Array.from({ length: 5 }, async () => {
+        for (let j = queue.shift(); j; j = queue.shift()) {
+          try {
+            answers.push({ ...j, places: (await searchCompanies(`${businessTerm(j.type, country.code)} in ${j.town}, ${country.name.en}`, country.code)).places ?? [] });
+          } catch {
+            failed++;
+          }
+        }
+      }),
+    );
+    if (failed === jobs.length) throw new HttpError(502, "Google search failed, try again shortly");
+    answers.sort((a, b) => towns.indexOf(a.town) - towns.indexOf(b.town) || a.type.localeCompare(b.type));
+
+    const known = new Map(townsOf(country.code).map((t) => [t.toLowerCase(), t]));
+    const found = new Map<string, Installer & { isNew: boolean }>();
+    for (const { town, type, places } of answers) {
+      for (const p of places) {
+        if (!inCountry(p, country.code) || p.businessStatus === "CLOSED_PERMANENTLY") continue;
+        // Google may answer with a place in the next town: go by its own address
+        const locality = p.addressComponents?.find((a) => a.types?.includes("locality"))?.longText ?? "";
+        const r = await this.upsertFromPlace(p, country.code, known.get(locality.toLowerCase()) ?? town, userId, type);
+        if (r.installer.deletedAt || r.installer.segment !== "END_USER") continue; // removed before, or already saved as something else
+        const before = found.get(r.installer.id);
+        found.set(r.installer.id, { ...r.installer, isNew: r.isNew || !!before?.isNew });
+      }
+    }
+    const installers = [...found.values()];
+    return { installers, newCount: installers.filter((i) => i.isNew).length, searches: jobs.length - failed, failed };
+  }
+
+  private async upsertFromPlace(p: PlaceResult, country: string, area: string | null, userId: string, business?: BusinessType) {
     const existing = await prisma.installer.findUnique({ where: { googlePlaceId: p.id } });
     if (existing) return { installer: existing, isNew: false };
 
@@ -107,6 +155,7 @@ export class PlacesService {
         facebookUrl,
         address: p.formattedAddress?.slice(0, 250) ?? null,
         area: area ?? locality,
+        ...(business ? { segment: "END_USER", sector: business, stage: "NEW" } : {}),
         tier: classifyTier(text),
         brands: detectBrands(text),
         source: "GOOGLE_PLACES",
