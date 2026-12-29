@@ -7,7 +7,7 @@
 import { z } from "zod";
 import { COUNTRY_CODES, isValidPhone } from "./countries";
 import { PRODUCT_IDS } from "./products";
-import { CONTACT_ROLES, SECTORS, SEGMENTS, sectorsFor } from "./targets";
+import { CONTACT_ROLES, KIND_BY, SEARCH_SEGMENTS, SECTORS, SEGMENTS, sectorsFor } from "./targets";
 import { BUSINESS_IDS } from "./businesses";
 import { regionByName } from "./regions";
 
@@ -71,6 +71,9 @@ export const MAX_KEYWORDS_PER_SEARCH = 8;
 export const E164_REGEX = /^\+\d{7,15}$/;
 /** Letters (incl. accents), digits, spaces and common business-name punctuation */
 export const NAME_REGEX = /^[\p{L}\p{N} &.,'()\/\-]+$/u;
+/** A name from Google or a web page, made to fit NAME_REGEX so it can be edited and synced */
+export const cleanName = (v: string) =>
+  v.replace(/[’`´]/g, "'").replace(/[–—|:]/g, "-").replace(/\+/g, " ").replace(/@/g, " at ").replace(/[^\p{L}\p{N} &.,'()/\-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120).trim();
 /** Free text: no control characters or angle brackets */
 export const TEXT_REGEX = /^[^<>\u0000-\u0008\u000B\u000C\u000E-\u001F]*$/;
 export const CHECKIN_CODE_REGEX = /^[A-HJ-NP-Z2-9]{8}$/;
@@ -124,7 +127,7 @@ export const optionalSocialUrl = z
     httpUrl.refine((v) => {
       try {
         const host = new URL(v).hostname.replace(/^www\./, "").toLowerCase();
-        return SOCIAL_HOSTS.includes(host);
+        return SOCIAL_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
       } catch {
         return false;
       }
@@ -250,6 +253,7 @@ export const installerInput = z
     // Optional without defaults: an older copy of the app that doesn't know these must not blank them
     segment: z.enum(SEGMENTS).optional(),
     sector: z.enum(SECTORS).optional().nullable(),
+    kindBy: z.enum(KIND_BY).optional().nullable(),
     contacts: z.array(contactInput).max(MAX_CONTACTS, `v.contactsMax:${MAX_CONTACTS}`).optional(),
     sourceUrls: z.array(httpUrl).max(5).optional(),
     researchedAt: isoDate.optional().nullable(),
@@ -372,9 +376,6 @@ export const distributorInput = z
   .superRefine((v, ctx) => {
     if (v.whatsapp && !isValidPhone(v.whatsapp, v.country)) {
       ctx.addIssue({ code: "custom", path: ["whatsapp"], message: "v.phoneCountry" });
-    }
-    if (!v.whatsapp && !v.email) {
-      ctx.addIssue({ code: "custom", path: ["whatsapp"], message: "v.contactRequired" });
     }
   });
 export type DistributorInput = z.infer<typeof distributorInput>;
@@ -554,6 +555,19 @@ export type KpiInput = z.infer<typeof kpiInput>;
 
 /** A WhatsApp group shortcut: opens the group from its invite link */
 export const WA_INVITE_REGEX = /^https:\/\/chat\.whatsapp\.com\/(invite\/)?[A-Za-z0-9_-]{10,64}(\?[A-Za-z0-9_=&-]{0,60})?$/;
+/** Only WhatsApp's own invite links, so the server never opens anything else */
+export const waPreviewInput = z.object({ url: z.string().trim().regex(WA_INVITE_REGEX, "v.waInvite") });
+
+export const sortLeadsInput = z.object({ country });
+
+/** Sending an installer to Engineeric. Their form takes plain letters in names, so accents are dropped. */
+export const engineericInput = z.object({
+  name: trimmed(2, 100).transform((v) => v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[’`]/g, "'")).pipe(z.string().regex(/^[A-Za-z][A-Za-z '.-]*$/, "v.lettersOnly")),
+  email: email.pipe(z.string().max(120, "v.tooLong:120")),
+  phone: optionalPhone,
+  note: optionalText(150),
+});
+
 export const waGroupInput = z.object({
   id: uuid,
   name: trimmed(2, 100).regex(TEXT_REGEX, "v.badChars"),
@@ -653,7 +667,7 @@ export const reportEmailsInput = z.object({
 export const targetSearchInput = z
   .object({
     country,
-    segment: z.enum(SEGMENTS).refine((s) => s !== "INSTALLER" && s !== "END_USER", "v.invalid"),
+    segment: z.enum(SEGMENTS).refine((s) => SEARCH_SEGMENTS.includes(s), "v.invalid"),
     sector: z.enum(SECTORS).optional().nullable().transform((v) => v ?? null),
     /** true = search the web again even if there is a recent saved result */
     refresh: z.boolean().default(false),

@@ -30,6 +30,10 @@ const schema = z.object({
   TARGET_SEARCHES_PER_DAY: z.coerce.number().int().min(1).max(500).default(60),
   /** Google company searches that are free each month */
   GOOGLE_FREE_SEARCHES: z.coerce.number().int().min(0).max(1_000_000).default(1000),
+  // Engineeric's own server address (optional): lets an admin send an installer to it as a request to join
+  ENGINEERIC_API_URL: optional.refine((v) => !v || /^https?:\/\/[^\s]+$/i.test(v), "ENGINEERIC_API_URL must start with https://"),
+  // The Engineeric app's page on Google Play (optional): added to the WhatsApp message
+  ENGINEERIC_PLAY_URL: optional.refine((v) => !v || /^https:\/\/play\.google\.com\//i.test(v), "ENGINEERIC_PLAY_URL must be a play.google.com link"),
   // Meta lead ads (optional: the webhook is switched off unless all three are set)
   META_APP_SECRET: optional,
   META_VERIFY_TOKEN: optional.refine((v) => !v || v.length >= 16, "META_VERIFY_TOKEN must be at least 16 characters"),

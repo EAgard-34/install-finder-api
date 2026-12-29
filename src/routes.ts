@@ -15,8 +15,11 @@ import { DocumentService } from "./domains/documents/DocumentService";
 import { getWebTenders, startWebTenders } from "./domains/tenders/webTenders";
 import { getAdvice, startAreaPlan, startBrief } from "./domains/advice/advice";
 import { readAccounts, readRegistration } from "./domains/registration/readRegistration";
+import { leadsToSort, sortByClaude } from "./domains/kinds/sort";
+import { sendToEngineeric } from "./domains/engineeric/engineeric";
+import { groupName } from "./domains/groups/groupName";
 import { usageView } from "./lib/usage";
-import { areaPlanInput, businessSearchInput, country as countryRule, DOC_TYPES, MAX_DOC_BYTES, docUpload, kpiProgressInput, pageQuery, placesSearchInput, registerInput, reportEmailsInput, targetSearchInput, tenderSearchInput, userInput, uuid } from "./validation/rules";
+import { areaPlanInput, businessSearchInput, country as countryRule, DOC_TYPES, MAX_DOC_BYTES, docUpload, engineericInput, sortLeadsInput, waPreviewInput, kpiProgressInput, pageQuery, placesSearchInput, registerInput, reportEmailsInput, targetSearchInput, tenderSearchInput, userInput, uuid } from "./validation/rules";
 
 export const router = Router();
 type Handler = (req: import("express").Request, res: import("express").Response) => Promise<unknown>;
@@ -43,7 +46,7 @@ router.patch("/me", h(async (req, res) => {
  * (Kept in memory: fine for one API instance; move to Redis if you run several.)
  */
 const searchBudget = new Map<string, { windowStart: number; used: number }>();
-function takeSearchBudget(kind: "places" | "tenders" | "documents" | "businesses", user: string, cost: number, limit: number) {
+function takeSearchBudget(kind: "places" | "tenders" | "documents" | "businesses" | "sort" | "groups", user: string, cost: number, limit: number) {
   const userId = `${kind}:${user}`;
   const now = Date.now();
   const b = searchBudget.get(userId);
@@ -67,6 +70,27 @@ router.post("/businesses/search", h(async (req, res) => {
   const input = parse(businessSearchInput, req.body);
   takeSearchBudget("businesses", req.user!.id, 1, 30);
   res.json(await container.resolve(PlacesService).searchBusinesses(input, req.user!.id));
+}));
+
+/* ---- Sort saved leads into installers, resellers, computer stores, end users... a batch at a time ---- */
+router.post("/leads/sort", h(async (req, res) => {
+  const { country } = parse(sortLeadsInput, req.body);
+  takeSearchBudget("sort", req.user!.id, 1, 60);
+  const { ids, total } = await leadsToSort(country, 100);
+  const r = ids.length ? await sortByClaude(ids, 120_000) : { sorted: 0, problem: null };
+  res.json({ sorted: r.sorted, left: total - r.sorted, problem: r.problem });
+}));
+
+/* ---- Hand an installer to Engineeric (admin only): a request to join, which Engineeric approves ---- */
+router.post("/leads/:id/engineeric", requireAdmin, h(async (req, res) => {
+  res.json(await sendToEngineeric(parse(uuid, req.params.id), parse(engineericInput, req.body)));
+}));
+
+/* ---- The name of a WhatsApp group, from its invite link ---- */
+router.post("/wa-groups/preview", h(async (req, res) => {
+  const { url } = parse(waPreviewInput, req.body);
+  takeSearchBudget("groups", req.user!.id, 1, 120);
+  res.json({ name: await groupName(url) });
 }));
 
 /* ---- Prepared by Claude in the background: plan for an area, meeting points for a company ---- */

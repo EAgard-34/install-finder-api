@@ -10,14 +10,16 @@ type Text3 = { en: string; es: string; fr: string };
 export const CONTACT_ROLES = ["OWNER", "MANAGER", "ENGINEER", "CONSULTANT", "MINISTER", "PERMANENT_SECRETARY", "PROCUREMENT_OFFICER", "SECURITY_MANAGER", "OTHER"] as const;
 export type ContactRole = (typeof CONTACT_ROLES)[number];
 
-export const SEGMENTS = ["INSTALLER", "TOP_SI", "GOVERNMENT", "CONSTRUCTION_MAJOR", "CONSTRUCTION_SMALL", "SECURITY_CONSULTANT", "PROJECT_MANAGEMENT", "QUANTITY_SURVEYOR", "PRIVATE", "END_USER"] as const;
+export const SEGMENTS = ["INSTALLER", "TOP_SI", "RESELLER", "COMPUTER_STORE", "DISTRIBUTOR", "END_USER", "GOVERNMENT", "CONSTRUCTION_MAJOR", "CONSTRUCTION_SMALL", "SECURITY_CONSULTANT", "PROJECT_MANAGEMENT", "QUANTITY_SURVEYOR", "PRIVATE", "OTHER"] as const;
 export type Segment = (typeof SEGMENTS)[number];
 /** What a person can pick. TOP_SI is only kept so older saved leads still open: a top SI is now an installer with the SI badge. */
 export const OPEN_SEGMENTS: readonly Segment[] = SEGMENTS.filter((s) => s !== "TOP_SI");
 /** Kinds found by the organisation search */
-export const SEARCH_SEGMENTS: readonly Segment[] = OPEN_SEGMENTS.filter((s) => s !== "INSTALLER" && s !== "END_USER");
-/** Security companies: the only ones that get trainings, promos, SI hand-offs and distributor lists */
-export const SECURITY_SEGMENTS: readonly Segment[] = ["INSTALLER", "TOP_SI"];
+export const SEARCH_SEGMENTS: readonly Segment[] = OPEN_SEGMENTS.filter((s) => !["INSTALLER", "RESELLER", "COMPUTER_STORE", "DISTRIBUTOR", "END_USER", "OTHER"].includes(s));
+/** The trade: they buy Dahua equipment, so they get trainings, promos and the nearest distributor */
+export const SECURITY_SEGMENTS: readonly Segment[] = ["INSTALLER", "TOP_SI", "RESELLER", "COMPUTER_STORE"];
+/** Who worked out the type: AUTO from words in the name, AI by Claude, HAND by a person (never changed again) */
+export const KIND_BY = ["AUTO", "AI", "HAND"] as const;
 
 type SegmentInfo = { label: Text3; roles: readonly ContactRole[]; limit: number; sectors: "GOV" | "PRIVATE" | "BUSINESS" | null; ask: string };
 export const SEGMENT_INFO: Record<Segment, SegmentInfo> = {
@@ -34,6 +36,34 @@ export const SEGMENT_INFO: Record<Segment, SegmentInfo> = {
     limit: 30,
     sectors: null,
     ask: "the leading electronic security companies and system integrators (CCTV, access control, alarms, low-voltage integration). Leave out companies that only supply guards",
+  },
+  RESELLER: {
+    label: { en: "Resellers and dealers", es: "Revendedores", fr: "Revendeurs" },
+    roles: [],
+    limit: 0,
+    sectors: null,
+    ask: "shops and dealers that sell security equipment",
+  },
+  COMPUTER_STORE: {
+    label: { en: "Computer and IT stores", es: "Tiendas de computadoras e informática", fr: "Magasins informatiques" },
+    roles: [],
+    limit: 0,
+    sectors: null,
+    ask: "computer, phone and IT stores",
+  },
+  DISTRIBUTOR: {
+    label: { en: "Dahua distributors", es: "Distribuidores Dahua", fr: "Distributeurs Dahua" },
+    roles: [],
+    limit: 0,
+    sectors: null,
+    ask: "authorised distributors",
+  },
+  OTHER: {
+    label: { en: "Other (guards, unrelated)", es: "Otros (vigilantes, sin relación)", fr: "Autres (gardiennage, sans rapport)" },
+    roles: [],
+    limit: 0,
+    sectors: null,
+    ask: "companies outside the other kinds",
   },
   GOVERNMENT: {
     label: { en: "Government and state enterprises", es: "Gobierno y empresas estatales", fr: "État et entreprises publiques" },

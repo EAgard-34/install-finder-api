@@ -101,6 +101,12 @@ model Installer {
   /// Kind of target: INSTALLER, TOP_SI, GOVERNMENT, CONSTRUCTION_MAJOR... (validation/targets.ts)
   segment          String           @default("INSTALLER")
   sector           String?
+  /// Who worked out the segment: AUTO, AI or HAND (a person: never changed again)
+  kindBy           String?
+  /// What Google calls the place, e.g. "Electronics store"
+  googleType       String?
+  /// When it was sent to Engineeric as a request to join
+  engineericSentAt DateTime?
   /// [{ role, name, email, phone, ext, confirmed }]
   contacts         Json             @default("[]")
   sourceUrls       String[]         @default([])

@@ -7,7 +7,7 @@ import type { TargetItem } from "./targetResults";
 const MINISTRY: Record<SearchLang, string> = { en: "Ministry of", es: "Ministerio de", fr: "Ministère", nl: "Ministerie van" };
 
 /** What to type into Google Maps for each kind of target. Each line is one counted search. */
-const TERMS: Record<Exclude<Segment, "INSTALLER" | "END_USER" | "GOVERNMENT" | "PRIVATE">, Record<SearchLang, string[]>> = {
+const TERMS: Record<Exclude<Segment, "INSTALLER" | "RESELLER" | "COMPUTER_STORE" | "DISTRIBUTOR" | "OTHER" | "END_USER" | "GOVERNMENT" | "PRIVATE">, Record<SearchLang, string[]>> = {
   TOP_SI: {
     en: ["security systems company", "CCTV and access control company"],
     es: ["empresa de seguridad electrónica", "empresa de CCTV y control de acceso"],
@@ -27,7 +27,7 @@ export function termsFor(country: string, segment: Segment, sector: Sector | nul
   const label = sectorLabel(sector, lang === "nl" ? "en" : lang).split(/ and | y | et |,/)[0].trim();
   if (segment === "GOVERNMENT") return [`${MINISTRY[lang === "nl" ? "en" : lang]} ${label}`, { en: `government agency ${label}`, es: `institución pública ${label}`, fr: `organisme public ${label}`, nl: `government agency ${label}` }[lang]];
   if (segment === "PRIVATE") return [label];
-  if (segment === "INSTALLER" || segment === "END_USER") return [];
+  if (segment === "INSTALLER" || segment === "RESELLER" || segment === "COMPUTER_STORE" || segment === "DISTRIBUTOR" || segment === "OTHER" || segment === "END_USER") return [];
   return TERMS[segment][lang];
 }
 

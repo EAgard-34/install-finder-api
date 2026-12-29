@@ -6,10 +6,12 @@ import { prisma } from "../../lib/prisma";
 import { HttpError } from "../../lib/errors";
 import { freeLeft, inCountry, searchCompanies, type PlaceResult } from "../../lib/google";
 import { assignCountry, matchLater, placeQuery } from "../distributors/match";
+import { guessKind } from "../kinds/guess";
+import { sameCompany, sortByClaude } from "../kinds/sort";
 import { classifyTier, detectBrands } from "../../lib/classify";
 import { EnrichmentQueue } from "../../jobs/enrichQueue";
 import { countryByCode, normalizePhone } from "../../validation/countries";
-import type { businessSearchInput, placesSearchInput } from "../../validation/rules";
+import { cleanName, type businessSearchInput, type placesSearchInput } from "../../validation/rules";
 import { businessTerm, type BusinessType } from "../../validation/businesses";
 import { regionByName, townsOf } from "../../validation/regions";
 
@@ -48,6 +50,9 @@ export class PlacesService {
     }
 
     if (byId.size) {
+      // Installer, reseller, computer store...: Claude checks what the words in the name suggested
+      const fresh = [...byId.values()].filter((r) => r.isNew).map((r) => r.installer.id);
+      if (fresh.length) await sortByClaude(fresh, 25_000);
       await assignCountry(country.code);
       matchLater([country.code]);
       for (const row of await prisma.installer.findMany({ where: { id: { in: [...byId.keys()] } } })) byId.get(row.id)!.installer = row;
@@ -97,20 +102,22 @@ export class PlacesService {
         // Google may answer with a place in the next town: go by its own address
         const locality = p.addressComponents?.find((a) => a.types?.includes("locality"))?.longText ?? "";
         const r = await this.upsertFromPlace(p, country.code, known.get(locality.toLowerCase()) ?? town, userId, type);
-        if (r.installer.deletedAt || r.installer.segment !== "END_USER") continue; // removed before, or already saved as something else
+        if (r.installer.deletedAt) continue; // removed before
+        // Security companies and computer stores among them come back too, saved as what they are
         const before = found.get(r.installer.id);
         found.set(r.installer.id, { ...r.installer, isNew: r.isNew || !!before?.isNew });
       }
     }
     const installers = [...found.values()];
-    return { installers, newCount: installers.filter((i) => i.isNew).length, searches: jobs.length - failed, failed };
+    return { installers, newCount: installers.filter((i) => i.isNew && i.segment === "END_USER").length, searches: jobs.length - failed, failed };
   }
 
   private async upsertFromPlace(p: PlaceResult, country: string, area: string | null, userId: string, business?: BusinessType) {
     const existing = await prisma.installer.findUnique({ where: { googlePlaceId: p.id } });
     if (existing) return { installer: existing, isNew: false };
 
-    const name = (p.displayName?.text ?? "Unnamed business").slice(0, 120);
+    const named = cleanName(p.displayName?.text ?? "");
+    const name = named.length >= 2 ? named : "Unnamed business";
     const phone = normalizePhone(p.internationalPhoneNumber ?? p.nationalPhoneNumber, country);
 
     // Same business already added by hand or from Facebook? Link it instead of duplicating.
@@ -138,6 +145,15 @@ export class PlacesService {
     }
 
     const locality = p.addressComponents?.find((a) => a.types?.includes("locality"))?.longText?.slice(0, 60) ?? null;
+    const googleType = (p.primaryTypeDisplayName?.text ?? p.primaryType?.replace(/_/g, " "))?.slice(0, 80) ?? null;
+    const guess = guessKind(name, googleType, p.types ?? []);
+    const address = p.formattedAddress?.slice(0, 250) ?? null;
+    // One of the saved distributors? Then its address is known now as well
+    const dist = (await prisma.distributor.findMany({ where: { country, deletedAt: null } })).find((d) => sameCompany(d.name, name));
+    if (dist && !dist.address && address) await prisma.distributor.update({ where: { id: dist.id }, data: { address, area: dist.area ?? area ?? locality } });
+    const kind = dist ? { segment: "DISTRIBUTOR", kindBy: "HAND" }
+      : business && !(guess.sure && guess.kind !== "END_USER" && guess.kind !== "OTHER") ? { segment: "END_USER", sector: business, stage: "NEW", kindBy: "AUTO" }
+      : { segment: guess.kind, sector: guess.sector, kindBy: "AUTO", ...(guess.kind === "END_USER" ? { stage: "NEW" } : {}) };
     const text = `${name} ${(p.types ?? []).join(" ")}`;
     const at = p.location;
     const installer = await prisma.installer.create({
@@ -153,9 +169,10 @@ export class PlacesService {
         whatsapp: phone,
         website,
         facebookUrl,
-        address: p.formattedAddress?.slice(0, 250) ?? null,
+        address,
+        googleType,
         area: area ?? locality,
-        ...(business ? { segment: "END_USER", sector: business, stage: "NEW" } : {}),
+        ...kind,
         tier: classifyTier(text),
         brands: detectBrands(text),
         source: "GOOGLE_PLACES",
